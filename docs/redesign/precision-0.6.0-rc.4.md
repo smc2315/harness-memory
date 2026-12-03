@@ -216,8 +216,8 @@ Measured on the dump (fires folded to episodes, sliding window, the one human ro
 184 fires → 113 with a 4-hour window (−39 %), 99 at 12 h, 93 at 24 h, 72 at 72 h; the 27-fire row drops to 15, the
 19-fire scoped row to 6. The marginal gain beyond 4 h is small because the fires are spread over days, so the default
 stays at the block length. These are upper bounds: the dogfood's 17-day resumed session holds 662 episodes and its
-ledger is far beyond 256 KiB, so the live window there is what the tail holds; the plan's dogfood step measures it on
-live ledgers.
+ledger is far beyond 256 KiB, so the live window there is what the tail holds; the live effect is read on the author's machine after the
+install (§12 step 6) — the plan's dogfood step has only the dump.
 
 ## 2. Permission grants
 
@@ -441,8 +441,10 @@ cited lines: `memory_provenance.excerpt` keeps `oneLine(renderEventLine(line), 5
 CLI-side with V13's own predicate (`signatureSupported`, §1.2) over evidence rebuilt from the row's `origin` / `reinforce`
 excerpts: `tool_fail` / `tool_ok` excerpts become tool lines (the rendered prefix and the ` → output` tail stripped, the tool
 and shell dialect taken from the header), a `[prompt]` excerpt is the prompt leg with its recorded `correction=` / `remember=`
-flags; `[fired]`, `[marker]` and `[assistant]` excerpts are not evidence. Rows without a signature, with a negated or no longer
-compiling signature, or without an evidence excerpt (manual `memory:add` rows) are skipped and counted. It is report-only and lossy by construction — the 500-character clip hides the
+flags; `[fired]`, `[marker]` and `[assistant]` excerpts are not evidence. Rows without a signature, or with a negated or no longer
+compiling one, are outside the audit (nothing to judge: neither listed nor counted); rows with a judgeable signature but no
+evidence excerpt (manual `memory:add` rows) are skipped and counted (`skipped N rows without an evidence excerpt`; JSON
+`skipped_without_evidence`). It is report-only and lossy by construction — the 500-character clip hides the
 tail of long commands: on the dump 17 of 106 live signatures match none of their excerpts, `scenarios` among them, but
 so do two never-touched active rows with 14 and 12 fires. The drop stays a human decision (`hm memory:edit` /
 `hm memory:demote`); the listing makes it a two-minute review instead of guesswork.
@@ -527,7 +529,8 @@ so do two never-touched active rows with 14 and 12 fires. The drop stays a human
 
 ## 9. Expected effect on the dogfood dump
 
-Estimates from the 2026-11-27 dump unless marked; verified in the plan's dogfood step by re-running the sandbox with rc.4.
+Estimates from the 2026-11-27 dump unless marked; verified in the plan's dogfood step by re-running the sandbox with rc.4,
+except the two live-ledger figures (the §1.4 window, the §4.1 identical-command share), which §12 step 6 reads after the install.
 
 - §1.4: 184 → 113 fires (4 h sliding window, human row excluded; an upper bound, see §1.4); the 27-fire row → 15, the
   19-fire scoped row → 6.
@@ -538,7 +541,7 @@ Estimates from the 2026-11-27 dump unless marked; verified in the plan's dogfood
   works from.
 - §4.1: the exit-127 retry row's episode weighs 0 and is never extracted (today: candidate at 0.6). 37 of 39 failure →
   resolution episodes were resolved within 60 s; the identical-command subset cannot be computed from the dump (no
-  digests) and is measured on live ledgers.
+  digests); §12 step 6 reads it from the live session ledgers after the install.
 - §4.2 with the default list: identical to rc.3 (the sweep activates ≈ 167 of the 173 eligible candidates at 50 per run;
   6 are in open contests). With the recommended list, which `hm install` sets on this machine: 38 eligible (24 pitfall,
   8 policy, 6 workflow; 15 of them need `relevant_tools`, 14 need the rc.3 marker); 135 decision / architecture_constraint
@@ -614,6 +617,9 @@ only reads there); `hm install --user` / `hm uninstall --user` remain the user's
    `activate_*` proposals close as expired (all 153 open proposals expire between 2026-12-10 and 2026-12-25 anyway);
    never-fired single-episode rules stale at their TTL (2026-12-10 … 12-25); disabled-type candidates expire between
    2026-12-24 and 2027-01-10.
+6. After a week: read what the dump could not give — the hooks.log `suppressed=` counts with `recently_fired` (§1.4's
+   184 → 113 is an upper bound) and `hm memory:why --tool` on the hottest rows; the share of failure → resolution pairs that
+   were identical-command retries (§4.1), from the `input_digest`s of the live session ledgers.
 
 What stays human, under "no human intervention": the install itself (one command), the allow-list when the detection
 does not apply (one line), and the one-time pass over stored broad signatures (step 4) — V13 prevents new ones, but a
@@ -646,3 +652,6 @@ revision, for the reader to check:
   own. Version check (§6.1): both directions.
 - Dropped as unnecessary under `full`: `proposals:reject --kind --all`, `memory:list --noisy`. Added instead: the
   report-only signature audit (§6.2), because the provenance excerpts make it possible after all.
+- Plan verification, second round: the audit (§6.2) counts only judgeable-signature rows that lack an evidence excerpt; the
+  live-ledger figures (§1.4 window, §4.1 identical-command share) are read after the install (§12 step 6), not in the plan's
+  dogfood step; `need` stays a content word, so the zero-stem example is "do we have it".
