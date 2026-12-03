@@ -111,11 +111,13 @@ The rules are instructions to a model; §1.2 is the check that makes them hold.
 
 ### 1.2 V13 — signature evidence
 
-`validateFact` (`src/dream/extract/validate.ts`) gains a step immediately after V12 and before `normalizedScope` /
+`validateFact` (`src/dream/extract/validate.ts`) gains a step after V12 and V14 (§4.1) and before `normalizedScope` /
 `semanticKey` are computed (today `validate.ts:509-510`). It applies to `create` and `propose_supersede` facts that end
 with a compiled signature (V12's scope: `reinforce` and `propose_stale` never use the fact's signature), except facts
 that cite an explicit remember request (`citesRememberPrompt` — the user's own rule, the V3 precedent at `validate.ts:468-473`;
-replay s13 remembers `git commit` without the command appearing in any line).
+replay s13 remembers `git commit` without the command appearing in any line) and facts of an import episode
+(`mode.kind === "import"`: the imported bullet is the only evidence there and V4 already demands the pattern quoted in it,
+`validate.ts:273`). V13 runs after V12 and after V14 (§4.1): a transient non-lesson is rejected before its signature is judged.
 
 ```
 V13: the signature must match at least one element of the fact's evidence set:
@@ -124,7 +126,7 @@ V13: the signature must match at least one element of the fact's evidence set:
   (b) in union mode (a correction_for episode), every tool line of the corrected turn (contextLines);
   (c) outside union mode, every cited tool_ok line that resolved nothing (resolution_of null): the silent mistake
       the fact describes, exactly what signaturePrecision rule 1 already exempts (validate.ts:359);
-  (d) when the episode carries flags.correction and the fact cites the prompt line: the prompt text, tested with the
+  (d) when the episode carries flags.correction or flags.remember and the fact cites the prompt line: the prompt text, tested with the
       existing text-citation rule patternCited() / textCitesCommand() (validate.ts:240-266, the V4 rule for
       toolless episodes) for command targets, and with extractScopeRefs(prompt_text) for path targets.
   (a)–(c) use matchSignature() — the hook's own matcher — over input_digest for target command / any / url and over
@@ -155,8 +157,12 @@ Existing rows are not re-validated by the worker; §6.2 lists them and §1.3 is 
 
 Tests V13 must keep green (verified by the review as passing under this definition): replay s01, s03, s09, s10, s11,
 s13; `test/reconcile-replay.test.ts` (a) and the ladder arc; `test/worker-precision.test.ts` V1 (a cited, non-resolving
-`git push upstream main`); `test/reconcile-neighbour.test.ts:544`; the vacuous `mistake_exact` case in
-`test/extract-validate.test.ts`. New pins: a lesson-text-only pattern (`scenarios`) is dropped; an HTTP regex that
+`git push upstream main`); `test/reconcile-neighbour.test.ts:544`; the vacuous `mistake_exact` case of
+`test/extract-validate.test.ts:479-488` (it cites the `npm test` failure — leg (a)). Its prompt-only sibling (`:713-715`) cannot
+stay as it is: its prompt quotes nothing and no tool line exists, so the pin is rewritten with a prompt that quotes the command
+(the subject — precision `mistake_exact` when nothing hits — is unchanged), and a handful of rc.2/rc.3 fixtures whose claims named
+commands their episodes never ran get a failing line of their own command (the plan lists them). New pins: a lesson-text-only
+pattern (`scenarios`) is dropped; an HTTP regex that
 matches the failing curl line passes and one that does not is dropped; a V13 drop on a before_tool-only fact rejects
 with `signature_unsupported`.
 
@@ -171,6 +177,11 @@ stale verdict), and — following §7.1 of the v0.6 spec and the `hm memory:enfo
 (`setAuthority` clears the TTL). The row therefore leaves TTL expiry, the ladder, the override downgrade and §5.1: a
 narrowed rule is the human's rule. The command prints the signature before and after, the authority change, and a
 `hm memory:why --tool …` hint. A twin collision (`DuplicateMemoryContentError`) is a CLI error naming the twin.
+Only an `active` row can be edited: a `candidate` is refused with the hint `hm memory:promote <id>`, a `stale` row with
+`hm memory:restore <id>`, a `superseded` / `rejected` row is refused outright (exit 1, the status named) — the postcondition (a
+human rule outside TTL expiry and §5.1) only makes sense for a live rule. `relevant_tools` is kept when it already covers the new
+signature's tool and replaced by the tool's families otherwise, so the row is not suppressed `tool_mismatch` before the signature
+is consulted. An unknown id is the shared `no memory with id <id>` error.
 
 `spec-v0.6.md:525` ("memory:edit is deliberately absent") is revised: the automatic path still never edits text; a
 human narrowing a trigger is the one edit the spec allows. `fix_signature` proposals stay as they are (prose, not
@@ -190,8 +201,11 @@ suppressed repeat: `fire_count`, `last_fired_at` and the TTL extension come from
 `TailState` consumers (`test/activation-hooks.test.ts`, `test/policy-engine-snapshot.test.ts`, `memory-why.ts`
 `tailStateFor`) gain the field.
 
-Not cooled: `soft_deny` / `confirm` / `deny` rows (they block), human rows (a human asked for them), derived policy
-rules (`ruleItem`). hooks.log counts the suppression (`suppressed=`) and the debug detail names the kind.
+Not cooled: `soft_deny` / `confirm` / `deny` rows (they block), human rows (a human asked for them), manual policy rules
+(no memory row behind them). A derived policy rule re-delivers its memory row through the rule path (`before-tool.ts` step 7,
+`ruleItem`); when that row was cooled in the same call the rule is withheld with the same kind — otherwise the cooldown would be
+a no-op for every auto `advise` policy with a signature. A `fired` `ts` that does not parse never cools. hooks.log counts the
+suppression (`suppressed=`) and the debug detail names the kind.
 
 Replay s06 (cross-session learning) fires the same two auto `advise` rows in five turns of one replay session; it pins
 `before_tool.advise_repeat_hours: 0` in its scenario config (its subject is cross-session delivery, not repetition). A
@@ -216,13 +230,16 @@ Mechanism, all at birth:
 
 - `detectPermissionGrant(text)` in `src/core/signals.ts` — a regex lexicon of grant *verb forms* with a same-sentence
   negation guard. English: `is|are|'s (allowed|permitted|fine|ok|okay) to`, `(you|we) (may|can) use`, `ok to`,
-  `go ahead and`, `feel free to`; Korean: `써도 (돼|됨|된다|괜찮)`, `해도 (돼|됨|된다|괜찮)`, `사용해도`, `허락(해|함|됨)`,
-  `허용(해|함|됨)`. The bare adjective `allowed` does not count (the dump has four decision / architecture rows about
+  `go ahead and`, `feel free to`; Korean: `써도 (돼|됨|된다|됩니다|괜찮)`, `해도 (돼|됨|된다|됩니다|괜찮)`,
+  `사용해도 (돼|됨|된다|됩니다|괜찮)` (the suffix is required, so `사용해도 안 돼` is no cue), `허락(해|했|함|됨)`,
+  `허용(해|했|함|됨)`. The bare adjective `allowed` does not count (the dump has four decision / architecture rows about
   "allowed values" and allow-lists; a prompt about them must not flag the turn). A sentence that also carries
-  `not|never|isn't|aren't|don't|without|no longer` before the cue, or Korean `않|안 |없이|금지|불가|말 것|지 마`, is not
-  a grant; `말고` ("instead of") is a correction cue, not a negation, so "X 말고 Y 써도 돼" is a grant. The stop hook sets
-  `flags.grant = 1` from the prompt text in `buildEpisodeDescriptor` (`src/dream/episode.ts`), like the other flags;
-  `EpisodeFlags.grant?: 1` is optional so stored queue files stay valid.
+  `not|never|isn't|aren't|don't|without|no longer` before the cue, or Korean `않`, a standalone `안`,
+  `없이|금지|불가|말 것|지 마`, is not a grant; a sentence that ends with `?` is a question, not a grant; `말고` ("instead
+  of") is a correction cue, not a negation, so "X 말고 Y 써도 돼" is a grant. The stop hook sets `flags.grant = 1` from the
+  prompt text in `buildEpisodeDescriptor` (`src/dream/episode.ts`), like the other flags; `EpisodeFlags.grant?: 1` is
+  optional so stored queue files stay valid. A turn whose only signal is the grant has no evidence weight (`no_signal`)
+  and is never extracted — the flag matters only when the episode yields facts for other reasons.
 - `normalizeFact` (`src/dream/reconcile.ts`), after `kind_without_signal` and before `policy_to_pitfall`: when the
   episode has `flags.grant`, every `pitfall` or `policy` fact whose own summary + details carry no prohibition cue
   (`never|do not|don't|must not|avoid|stop|하지 마|금지|말 것|않도록|안 된다`) is marked `grant`: a pitfall becomes
@@ -278,7 +295,8 @@ has the first two and is the model.
    ids today).
 5. **`hm memory:why --prompt "<text>"`** (`src/cli/commands/memory-why.ts`): runs `activateBeforeModel` offline over the
    snapshot files (`readActiveSnapshot` with `checkStale: false`, `readLexicalSnapshot`, `readRecallSnapshot`, dense
-   null) and prints the injected items with source, score and matched query terms, every suppression by kind with ids
+   null; when `active.v1.json` or `lexical.v1.json` is missing or unreadable the same data is built from the database and
+   the report says so, as `--tool` does today) and prints the injected items with source, score and matched query terms, every suppression by kind with ids
    for `retrieval_miss` / `low_coverage` / `scope_mismatch`, the path tokens extracted from the prompt, and a staleness
    note when the snapshot predates the database. `--tool` and `--prompt` are mutually exclusive; `--json` as today.
 
@@ -336,7 +354,8 @@ disabled, not parked for review). `tierInputFor` (`src/dream/reconcile.ts`) and 
 bypasses `decideTier`) applies the same check with the `human_row` precedent: the target is superseded as before, a
 replacement of a disabled type stays `candidate(type_disabled)` — for a disabled type an active row of that type is not
 wanted, so the contradicted target leaving is the intended state. `AutoDemotionInput` and `ApplySupersedeInput` carry the
-list the same way (the CLI accept paths have `ctx.config`).
+list the same way; the CLI accept paths (`hm proposals:accept`, `hm review`) decide as `human` and never reach the check, so
+they pass none.
 
 Extraction itself is unchanged: facts of a disabled type are still stored as candidates (visible in
 `hm memory:list --status candidate`, promotable by `hm memory:promote`) and expire after `retention.candidate_days`;
@@ -350,10 +369,11 @@ configuration key" is a scope statement of rc.3 and is superseded here.
 
 Recommended where Claude Code's auto-memory is on (the review's items 4 and 6): `["pitfall", "policy", "workflow"]` —
 harness-memory keeps the enforcing and procedural rows, auto-memory keeps the decisions and architecture notes the user
-already reads in `MEMORY.md`. `hm install --host claude` writes this list into `config.json` when the key is absent and
-the project's auto-memory index exists (`memory/MEMORY.md` under the host's project directory, resolved the way
-`hm import --from auto-memory` resolves it — a read-only look under `~/.claude`), prints it on the config line, and
-never overrides an explicit value; the default stays all five for everyone else. Under the recommended list the four
+already reads in `MEMORY.md`. `hm install --host claude` writes this list into `config.json` when no config file exists yet or the existing file lacks
+the key, and the project's auto-memory index exists (`memory/MEMORY.md` itself, not merely the directory, under the host's
+project directory, resolved the way `hm import --from auto-memory` resolves it — a read-only look under `~/.claude`), prints
+it on the config line, and never overrides an explicit value; the default stays all five for everyone else (a fresh install
+without auto-memory writes the full default like every other key — an explicit value from then on). Under the recommended list the four
 contests rc.3 resolved on this dump (decision / architecture replacements) stay open and both rows expire — consistent
 with the list's intent.
 
@@ -418,8 +438,11 @@ exposes `version: {running, manifest, installed}` in `--json`; its exit code is 
 `hm memory:list --signature-unsupported` lists live rows with a signature whose pattern matches none of the row's own
 cited lines: `memory_provenance.excerpt` keeps `oneLine(renderEventLine(line), 500)` for every cited line
 (`reconcile.ts:676-680`), so the V13 question can be asked of stored rows after the ledger is gone. The check runs
-CLI-side (`matchSignature` over the excerpts of the row's `origin` / `reinforce` provenance; the rendered prefix
-`e5 [tool_ok] bash(bash): ` is skipped). It is report-only and lossy by construction — the 500-character clip hides the
+CLI-side with V13's own predicate (`signatureSupported`, §1.2) over evidence rebuilt from the row's `origin` / `reinforce`
+excerpts: `tool_fail` / `tool_ok` excerpts become tool lines (the rendered prefix and the ` → output` tail stripped, the tool
+and shell dialect taken from the header), a `[prompt]` excerpt is the prompt leg with its recorded `correction=` / `remember=`
+flags; `[fired]`, `[marker]` and `[assistant]` excerpts are not evidence. Rows without a signature, with a negated or no longer
+compiling signature, or without an evidence excerpt (manual `memory:add` rows) are skipped and counted. It is report-only and lossy by construction — the 500-character clip hides the
 tail of long commands: on the dump 17 of 106 live signatures match none of their excerpts, `scenarios` among them, but
 so do two never-touched active rows with 14 and 12 fires. The drop stays a human decision (`hm memory:edit` /
 `hm memory:demote`); the listing makes it a two-minute review instead of guesswork.
@@ -519,7 +542,8 @@ Estimates from the 2026-11-27 dump unless marked; verified in the plan's dogfood
 - §4.2 with the default list: identical to rc.3 (the sweep activates ≈ 167 of the 173 eligible candidates at 50 per run;
   6 are in open contests). With the recommended list, which `hm install` sets on this machine: 38 eligible (24 pitfall,
   8 policy, 6 workflow; 15 of them need `relevant_tools`, 14 need the rc.3 marker); 135 decision / architecture_constraint
-  rows stay candidates and expire between 2026-12-24 and 2027-01-10.
+  rows stay candidates and expire between 2026-12-24 and 2027-01-10. Both lists are re-measured by running `hm dream` on two
+  copies of the dump (`autonomy_level: full`), one per list.
 - §5.1: 21 of 48 active correction / failure rows go stale at their TTL (2026-12-10 … 12-25) instead of opening
   `revalidate`.
 - §3: on the dump's active rows, "do we need a readme?" 51 → 2 rows above the gate (1 injectable), "a" 51 → 0, "need to
@@ -601,17 +625,21 @@ time, so it never expires on its own.
 The three-lens review confirmed five blocking findings and one partial one; all are folded in above. Calls made in the
 revision, for the reader to check:
 
-- V13 (§1.2): scope `create` / `propose_supersede`; remember facts exempt; cited non-resolving `tool_ok` lines count as
+- V13 (§1.2): scope `create` / `propose_supersede`; remember facts and import episodes exempt; the prompt leg counts under the
+  correction or the remember flag; V13 runs after V14; cited non-resolving `tool_ok` lines count as
   the mistake outside union mode; the prompt leg uses the V4 text-citation rule, not the hook matcher; a before_tool-only
   fact whose signature fails is rejected (V10's precedent) rather than relabelled to before_model.
 - Transient (§4.1): literal whitespace-normalized digest equality, never `canonicalizeCommand`; `fired` lines do not
   block; weight 0.
-- Cooldown (§1.4): all fired ids recorded, the row's own enforcement decides; replay s06 pins the cooldown off; numbers
+- Cooldown (§1.4): all fired ids recorded, the row's own enforcement decides; a derived rule of a cooled row is withheld too;
+  replay s06 pins the cooldown off; numbers
   restated as sliding-window upper bounds with the human row excluded.
 - Coverage gate (§3): `queryTerms` + `match`, distinct stems, a lone match must be exact or an alias; stop words split;
   dump measurements replace the synthetic "none".
-- Grants (§2): pitfall and policy facts alike; subtype null; `adoptRememberTwin` covered; grant verb forms only; `말고` is
-  not a negation.
+- Grants (§2): pitfall and policy facts alike; subtype null; `adoptRememberTwin` covered; grant verb forms only (suffix
+  required on `사용해도`); a sentence ending in `?` is not a grant; `말고` is not a negation; a grant-only turn is `no_signal`.
+- `memory:edit` (§1.3): active rows only, `relevant_tools` kept when it covers the new tool. Audit (§6.2): V13's predicate
+  reused over the excerpts. Install default (§4.2): judged on the pre-existing file, requires `memory/MEMORY.md` itself.
 - Allow-list (§4.2): optional input, default fallback for all-unknown overrides, `human_row` precedent in
   `decideProposal`, install default when auto-memory is detected.
 - TTL (§5.2): `convention_days` is the ladder base. Expiry (§5.1): framed as bookkeeping; open proposals run out on their
