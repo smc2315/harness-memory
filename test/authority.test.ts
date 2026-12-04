@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { toolGlobFamilies } from "../src/activation/tool-vocabulary";
-import { DEFAULT_CONFIG, type HarnessConfig } from "../src/core/config";
+import { DEFAULT_CONFIG, DEFAULT_TTL, type HarnessConfig, type TtlConfig } from "../src/core/config";
 import { PRE_TOOL_HOOKED_FAMILIES } from "../src/core/vocabulary";
 import {
   ACTIVATION_MIN_EVIDENCE,
@@ -183,6 +183,7 @@ describe("decideTier (§7.4)", () => {
       knowledgeKind: "correction",
       isReplacementRow: false,
       now: NOW,
+      ttl: DEFAULT_TTL,
       ...overrides,
     };
   }
@@ -276,26 +277,26 @@ describe("decideTier (§7.4)", () => {
   });
 
   test("baseTtlDays / tierTtlDays / addDays", () => {
-    expect(baseTtlDays("correction")).toBe(30);
-    expect(baseTtlDays("failure_resolution")).toBe(30);
-    expect(baseTtlDays("convention")).toBe(7);
-    expect(baseTtlDays("decision")).toBe(7);
-    expect(baseTtlDays(null)).toBe(7);
+    expect(baseTtlDays("correction", DEFAULT_TTL)).toBe(30);
+    expect(baseTtlDays("failure_resolution", DEFAULT_TTL)).toBe(30);
+    expect(baseTtlDays("convention", DEFAULT_TTL)).toBe(7);
+    expect(baseTtlDays("decision", DEFAULT_TTL)).toBe(7);
+    expect(baseTtlDays(null, DEFAULT_TTL)).toBe(7);
     expect(addDays("2026-11-08T00:00:00.000Z", 1.5)).toBe("2026-11-09T12:00:00.000Z");
     // 0.6.0-rc.2: a task horizon beats everything, informational types get 30 days, the rest keep baseTtlDays(kind).
     expect(TASK_TTL_DAYS).toBe(7);
     expect(KNOWLEDGE_TTL_DAYS).toBe(30);
-    expect(tierTtlDays("correction", "task", "pitfall")).toBe(7);
-    expect(tierTtlDays("decision", "task", "decision")).toBe(7);
-    expect(tierTtlDays("decision", "durable", "decision")).toBe(30);
-    expect(tierTtlDays("decision", null, "architecture_constraint")).toBe(30);
-    expect(tierTtlDays(null, undefined, "decision")).toBe(30);
-    expect(tierTtlDays("convention", "durable", "architecture_constraint")).toBe(30);
-    expect(tierTtlDays("correction", null, "pitfall")).toBe(30);
-    expect(tierTtlDays("failure_resolution", "durable", "pitfall")).toBe(30);
-    expect(tierTtlDays("convention", "durable", "workflow")).toBe(7);
-    expect(tierTtlDays("convention", null, "policy")).toBe(7);
-    expect(tierTtlDays(null, null, "pitfall")).toBe(7);
+    expect(tierTtlDays("correction", "task", "pitfall", DEFAULT_TTL)).toBe(7);
+    expect(tierTtlDays("decision", "task", "decision", DEFAULT_TTL)).toBe(7);
+    expect(tierTtlDays("decision", "durable", "decision", DEFAULT_TTL)).toBe(30);
+    expect(tierTtlDays("decision", null, "architecture_constraint", DEFAULT_TTL)).toBe(30);
+    expect(tierTtlDays(null, undefined, "decision", DEFAULT_TTL)).toBe(30);
+    expect(tierTtlDays("convention", "durable", "architecture_constraint", DEFAULT_TTL)).toBe(30);
+    expect(tierTtlDays("correction", null, "pitfall", DEFAULT_TTL)).toBe(30);
+    expect(tierTtlDays("failure_resolution", "durable", "pitfall", DEFAULT_TTL)).toBe(30);
+    expect(tierTtlDays("convention", "durable", "workflow", DEFAULT_TTL)).toBe(7);
+    expect(tierTtlDays("convention", null, "policy", DEFAULT_TTL)).toBe(7);
+    expect(tierTtlDays(null, null, "pitfall", DEFAULT_TTL)).toBe(7);
   });
 
   describe("autonomy_level full (0.6.0-rc.2 design §1): activation without the review gate", () => {
@@ -481,6 +482,29 @@ describe("decideTier (§7.4)", () => {
       expect(decideTier(input({ horizon: "task" }))).toEqual(ACTIVE_7);
       expect(decideTier(input({ horizon: "durable" }))).toEqual(ACTIVE_30);
       expect(decideTier(input({ horizon: null }))).toEqual(ACTIVE_30);
+    });
+
+    test("TtlConfig drives decideTier and tierTtlDays under every level (0.6.0-rc.4 design §5.2)", () => {
+      const short: TtlConfig = { ...DEFAULT_TTL, knowledge_days: 10, correction_days: 3, convention_days: 2, task_days: 1 };
+      expect(tierTtlDays("correction", null, "pitfall", short)).toBe(3);
+      expect(tierTtlDays("failure_resolution", "durable", "pitfall", short)).toBe(3);
+      expect(tierTtlDays("convention", null, "workflow", short)).toBe(2);
+      expect(tierTtlDays(null, undefined, "policy", short)).toBe(2);
+      expect(tierTtlDays("decision", "durable", "decision", short)).toBe(10);
+      expect(tierTtlDays("convention", null, "architecture_constraint", short)).toBe(10);
+      expect(tierTtlDays("correction", "task", "pitfall", short)).toBe(1);
+      expect(tierTtlDays("decision", "task", "decision", short)).toBe(1);
+      expect(baseTtlDays("correction", short)).toBe(3);
+      expect(baseTtlDays(null, short)).toBe(2);
+      // full: a correction pitfall gets correction_days, a decision row knowledge_days, a task row task_days — revalidate_after at the midpoint
+      expect(decideTier(full({ ttl: short }))).toEqual({ status: "active", ttlExpiresAt: "2026-11-11T00:00:00.000Z", revalidateAfter: "2026-11-09T12:00:00.000Z" });
+      expect(decideTier(decision({ ttl: short }))).toEqual({ status: "active", ttlExpiresAt: "2026-11-18T00:00:00.000Z", revalidateAfter: "2026-11-13T00:00:00.000Z" });
+      expect(decideTier(full({ ttl: short, horizon: "task" }))).toEqual({ status: "active", ttlExpiresAt: "2026-11-09T00:00:00.000Z", revalidateAfter: "2026-11-08T12:00:00.000Z" });
+      // standard reads the same block
+      expect(decideTier(input({ ttl: short }))).toEqual({ status: "active", ttlExpiresAt: "2026-11-11T00:00:00.000Z", revalidateAfter: "2026-11-09T12:00:00.000Z" });
+      // the exported constants are the defaults, so every pin above keeps its number
+      expect(KNOWLEDGE_TTL_DAYS).toBe(DEFAULT_TTL.knowledge_days);
+      expect(TASK_TTL_DAYS).toBe(DEFAULT_TTL.task_days);
     });
 
     test("shadow and off keep today's meaning: shadow is a dry run of standard, off never activates", () => {

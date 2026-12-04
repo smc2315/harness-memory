@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import type { Database as SqlJsDatabase } from "sql.js";
 
 import { memoryTableRow } from "../src/cli/lib/memory-render";
-import { DEFAULT_CONFIG } from "../src/core/config";
+import { DEFAULT_CONFIG, DEFAULT_TTL } from "../src/core/config";
 import type { EpisodeDescriptor } from "../src/core/episode-types";
 import type { ExtractionFact } from "../src/core/extraction-types";
 import type { LedgerLine } from "../src/core/ledger-types";
@@ -1445,7 +1445,7 @@ describe("identity_key twins (§5.7 step 4): a signed create whose text already 
   test("a candidate whose activate_global proposal a human rejected does not adopt a signature either (collapsed=identity_key) and stays a candidate under full", () => {
     const parked = parkedCandidate();
     const opened = openOrSupportProposal(db, { kind: "activate_global", targetMemoryId: parked.id, rationale: `activate_global: ${SUMMARY}`, confidence: 0.85, createdBy: "extractor", now: REPLAY_NOW });
-    const decided = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(REPLAY_NOW, { minutes: 5 }) });
+    const decided = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(REPLAY_NOW, { minutes: 5 }), ttl: DEFAULT_TTL });
     expect(decided.proposal).toMatchObject({ status: "rejected", decidedBy: "human" });
     expect(memories.getById(parked.id)?.status).toBe("candidate");
 
@@ -2116,7 +2116,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     // The rc.1 review gate (`standard`) parked it behind activate_policy and the human declined.
     const opened = openOrSupportProposal(db, { kind: "activate_policy", targetMemoryId: parked.id, rationale: `activate_policy: ${summary}`, confidence: 0.85, createdBy: "extractor", now: REPLAY_NOW });
     expect(opened.proposalId).not.toBeNull();
-    const decided = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(REPLAY_NOW, { minutes: 5 }) });
+    const decided = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(REPLAY_NOW, { minutes: 5 }), ttl: DEFAULT_TTL });
     expect(decided.proposal).toMatchObject({ status: "rejected", decidedBy: "human" });
     expect(memories.getById(parked.id)?.status).toBe("candidate");
 

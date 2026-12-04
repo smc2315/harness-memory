@@ -18,6 +18,7 @@
 import type { Database as SqlJsDatabase } from "sql.js";
 
 import { compileSignature } from "../activation/signature";
+import type { TtlConfig } from "../core/config";
 import type { EpisodeFlags } from "../core/episode-types";
 import { AuthorityViolationError } from "../core/errors";
 import {
@@ -243,6 +244,8 @@ export interface DecideProposalInput {
    * its activations from the daily caps (0.6.0-rc.3 §2.5); extraction-time resolutions keep the default and are counted.
    */
   transitionReason?: string;
+  /** 0.6.0-rc.4 (design §5.2): `config.ttl`, read by the auto_rule supersede activation and the revalidate accept. */
+  ttl: TtlConfig;
 }
 
 export interface DecideProposalResult {
@@ -342,9 +345,9 @@ export function decideProposal(db: SqlJsDatabase, input: DecideProposalInput): D
                 runId: input.runId ?? null,
               });
               if (actor === "auto_rule") {
-                // The TTL every other activation path gives the row (0.6.0-rc.3 §2.7): the 7-day ceiling for a `task`
-                // horizon, KNOWLEDGE_TTL_DAYS for a decision / architecture_constraint, baseTtlDays(kind) otherwise.
-                const ttl = addDays(input.now, tierTtlDays(promoted.knowledgeKind, promoted.horizon, promoted.type));
+                // The TTL every other activation path gives the row (0.6.0-rc.3 §2.7): `ttl.task_days` for a `task`
+                // horizon, `ttl.knowledge_days` for a decision / architecture_constraint, baseTtlDays(kind, ttl) otherwise.
+                const ttl = addDays(input.now, tierTtlDays(promoted.knowledgeKind, promoted.horizon, promoted.type, input.ttl));
                 remember(repository.setTtl(candidate.id, { ttlExpiresAt: ttl, revalidateAfter: midpointIso(input.now, ttl), validationCount: Math.max(0, promoted.evidenceCount - 1), updatedAt: input.now }));
               } else {
                 remember(promoted);
@@ -417,7 +420,7 @@ export function decideProposal(db: SqlJsDatabase, input: DecideProposalInput): D
           break;
         }
         case "revalidate": {
-          const revalidated = revalidateMemory(db, target.id, { now: input.now, closedAt: input.now });
+          const revalidated = revalidateMemory(db, target.id, { now: input.now, closedAt: input.now, ttl: input.ttl });
           remember(revalidated.memory);
           effects.push(revalidated.applied ? "target:revalidated" : `target:revalidate_skipped(${revalidated.skipped ?? "unchanged"})`);
           if (target.status === "stale") {
@@ -513,6 +516,7 @@ export interface AutoDemotionInput {
    * sweep passes `full_sweep` so its activations stay out of the daily caps (0.6.0-rc.3 §2.5).
    */
   transitionReason?: string;
+  ttl: TtlConfig;
 }
 
 export interface AutoDemotionResult {
@@ -588,6 +592,7 @@ export function evaluateAutoDemotion(db: SqlJsDatabase, input: AutoDemotionInput
     note: `auto demotion: ${String(proposal.supportSessions)} sessions`,
     transitionReason: input.transitionReason,
     runId: input.runId ?? null,
+    ttl: input.ttl,
   });
   return { applied: true, reason: "accepted", decision };
 }

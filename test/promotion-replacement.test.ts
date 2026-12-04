@@ -7,6 +7,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import type { Database as SqlJsDatabase } from "sql.js";
 
+import { DEFAULT_TTL } from "../src/core/config";
 import { AuthorityViolationError } from "../src/core/errors";
 import type { ProposalKind } from "../src/core/vocabulary";
 import { ProposalRepository } from "../src/db/repositories/proposals";
@@ -104,7 +105,7 @@ const confidenceBar = (candidate: MemoryRecord): boolean => candidate.confidence
 
 /** A resolution the sweep would run: reason `full_sweep`, no session. */
 function sweep(proposalId: string) {
-  return applySupersedeResolution(db, { proposalId, now: NOW, source: "sweep", transitionReason: FULL_SWEEP_TRANSITION_REASON });
+  return applySupersedeResolution(db, { proposalId, now: NOW, source: "sweep", transitionReason: FULL_SWEEP_TRANSITION_REASON, ttl: DEFAULT_TTL });
 }
 
 function expired(id: string): void {
@@ -190,11 +191,11 @@ describe("checkSupersedeResolution (design §2.1 rules 1–4)", () => {
 
   test("a supersede / stale on the target rejected by a human blocks for good; an auto_rule reject does not (rule 2)", () => {
     const defended = memories.create(autoMemory({ summary: "Target a human defended" }));
-    decideProposal(db, { proposalId: open("stale", defended.id, null), decidedBy: "human", accept: false, now: T0 });
+    decideProposal(db, { proposalId: open("stale", defended.id, null), decidedBy: "human", accept: false, now: T0, ttl: DEFAULT_TTL });
     expect(check(contest(defended.id).proposalId)).toEqual({ ok: false, reason: "target_human_rejected" });
 
     const declined = memories.create(autoMemory({ summary: "Target the auto rule declined to stale" }));
-    decideProposal(db, { proposalId: open("stale", declined.id, null), decidedBy: "auto_rule", accept: false, now: T0 });
+    decideProposal(db, { proposalId: open("stale", declined.id, null), decidedBy: "auto_rule", accept: false, now: T0, ttl: DEFAULT_TTL });
     expect(check(contest(declined.id).proposalId)).toMatchObject({ ok: true, target: { id: declined.id } });
   });
 
@@ -230,7 +231,7 @@ describe("checkSupersedeResolution (design §2.1 rules 1–4)", () => {
   test("a replacement whose activate_* proposal a human rejected is candidate_human_rejected", () => {
     const target = memories.create(autoMemory({ summary: "Target" }));
     const { candidate, proposalId } = contest(target.id);
-    decideProposal(db, { proposalId: open("activate_global", candidate.id, null), decidedBy: "human", accept: false, now: T0 });
+    decideProposal(db, { proposalId: open("activate_global", candidate.id, null), decidedBy: "human", accept: false, now: T0, ttl: DEFAULT_TTL });
 
     expect(check(proposalId)).toEqual({ ok: false, reason: "candidate_human_rejected" });
   });
@@ -238,7 +239,7 @@ describe("checkSupersedeResolution (design §2.1 rules 1–4)", () => {
   test("a decided or unknown proposal is not_open; another kind is kind", () => {
     const target = memories.create(autoMemory({ summary: "Target" }));
     const { proposalId } = contest(target.id);
-    decideProposal(db, { proposalId, decidedBy: "auto_rule", accept: true, now: T0, note: FULL_AUTONOMY_DECISION_NOTE });
+    decideProposal(db, { proposalId, decidedBy: "auto_rule", accept: true, now: T0, note: FULL_AUTONOMY_DECISION_NOTE, ttl: DEFAULT_TTL });
     expect(check(proposalId)).toEqual({ ok: false, reason: "not_open" });
     expect(check("no-such-proposal")).toEqual({ ok: false, reason: "not_open" });
 
@@ -275,7 +276,7 @@ describe("checkSupersedeResolution (design §2.1 rules 1–4)", () => {
 
     // A second contest on T whose replacement a human declined to activate is not resolvable either.
     const declined = contest(middle.candidate.id, { summary: "Newest row a human declined", confidence: 0.85 });
-    decideProposal(db, { proposalId: open("activate_global", declined.candidate.id, null), decidedBy: "human", accept: false, now: T0 });
+    decideProposal(db, { proposalId: open("activate_global", declined.candidate.id, null), decidedBy: "human", accept: false, now: T0, ttl: DEFAULT_TTL });
     expect(check(declined.proposalId, confidenceBar)).toEqual({ ok: false, reason: "candidate_human_rejected" });
     expect(check(middle.proposalId, confidenceBar)).toMatchObject({ ok: true });
 
@@ -336,7 +337,7 @@ describe("chainTargets (the rows a resolution's chain walk would reach)", () => 
     expect(chainTargets(proposals, newest.candidate.id)).toEqual([third.candidate.id, second.candidate.id, oldest.id]);
     expect(chainTargets(proposals, oldest.id)).toEqual([]);
 
-    decideProposal(db, { proposalId: second.proposalId, decidedBy: "auto_rule", accept: false, now: T0 });
+    decideProposal(db, { proposalId: second.proposalId, decidedBy: "auto_rule", accept: false, now: T0, ttl: DEFAULT_TTL });
     expect(chainTargets(proposals, third.candidate.id)).toEqual([second.candidate.id]);
   });
 
@@ -371,6 +372,7 @@ describe("applySupersedeResolution (design §2.2)", () => {
       transitionReason: FULL_SWEEP_TRANSITION_REASON,
       source: "sweep",
       sessionId: "session-a",
+      ttl: DEFAULT_TTL,
     });
 
     expect(result).toEqual({
@@ -421,7 +423,7 @@ describe("applySupersedeResolution (design §2.2)", () => {
     const target = memories.create(autoMemory({ ...decision, summary: "Old decision" }));
     const { candidate, proposalId } = contest(target.id, { ...decision, summary: "New decision" });
 
-    const result = applySupersedeResolution(db, { proposalId, now: NOW, source: "extraction" });
+    const result = applySupersedeResolution(db, { proposalId, now: NOW, source: "extraction", ttl: DEFAULT_TTL });
 
     expect(result).toMatchObject({ replacementActivated: true, superseded: [target.id] });
     expect(memories.getById(candidate.id)).toMatchObject({
@@ -487,6 +489,7 @@ describe("applySupersedeResolution (design §2.2)", () => {
       source: "extraction",
       runId: "run-c",
       sessionId: "session-c",
+      ttl: DEFAULT_TTL,
     });
 
     expect(result).toEqual({

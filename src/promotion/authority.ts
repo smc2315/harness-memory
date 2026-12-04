@@ -9,7 +9,7 @@
  */
 
 import { toolGlobFamilies } from "../activation/tool-vocabulary";
-import type { HarnessConfig } from "../core/config";
+import { DEFAULT_TTL, type HarnessConfig, type TtlConfig } from "../core/config";
 import {
   PRE_TOOL_HOOKED_FAMILIES,
   isGlobalScope,
@@ -38,25 +38,25 @@ export const FULL_ACTIVATION_MIN_EVIDENCE = 1;
 export const FULL_DECISION_MARKER_EVIDENCE = 1;
 /** 0.6.0-rc.2 (design §3 rule 1): evidence score a silent-write row needs to be born at `before_tool.auto_enforcement_silent_write`. */
 export const SILENT_WRITE_MIN_EVIDENCE = 2;
-/** TTL of an auto-activated decision / architecture_constraint row (0.6.0-rc.2 `full`): reviewed by expiry, not by a human. */
-export const KNOWLEDGE_TTL_DAYS = 30;
-/** TTL of a `task`-horizon row (design §2): knowledge about the current task's state, whatever its type or kind. */
-export const TASK_TTL_DAYS = 7;
+/** 0.6.0-rc.3's TTL of an auto-activated decision / architecture_constraint row; since 0.6.0-rc.4 the live value is `config.ttl.knowledge_days`. */
+export const KNOWLEDGE_TTL_DAYS = DEFAULT_TTL.knowledge_days;
+/** 0.6.0-rc.3's TTL of a `task`-horizon row; since 0.6.0-rc.4 the live value is `config.ttl.task_days`. */
+export const TASK_TTL_DAYS = DEFAULT_TTL.task_days;
 
-/** Same numbers as src/promotion/revalidate.ts (kept duplicated so this module does not depend on the A2 layer). */
-export function baseTtlDays(kind: KnowledgeKind | null | undefined): number {
-  return kind === "correction" || kind === "failure_resolution" ? 30 : 7;
+/** correction / failure_resolution → ttl.correction_days, everything else → ttl.convention_days (src/promotion/revalidate.ts reads the same block). */
+export function baseTtlDays(kind: KnowledgeKind | null | undefined, ttl: TtlConfig): number {
+  return kind === "correction" || kind === "failure_resolution" ? ttl.correction_days : ttl.convention_days;
 }
 
 /**
- * TTL (days) decideTier gives a row it activates: horizon `task` → TASK_TTL_DAYS whatever the type; decision /
- * architecture_constraint → KNOWLEDGE_TTL_DAYS; everything else → baseTtlDays(kind). `revalidate_after` is half of
+ * TTL (days) decideTier gives a row it activates: horizon `task` → ttl.task_days whatever the type; decision /
+ * architecture_constraint → ttl.knowledge_days; everything else → baseTtlDays(kind, ttl). `revalidate_after` is half of
  * it. A null / undefined horizon is unknown and read as durable (rows from before migration 023).
  */
-export function tierTtlDays(kind: KnowledgeKind | null | undefined, horizon: Horizon | null | undefined, type: MemoryType): number {
-  if (horizon === "task") return TASK_TTL_DAYS;
-  if (type === "decision" || type === "architecture_constraint") return KNOWLEDGE_TTL_DAYS;
-  return baseTtlDays(kind);
+export function tierTtlDays(kind: KnowledgeKind | null | undefined, horizon: Horizon | null | undefined, type: MemoryType, ttl: TtlConfig): number {
+  if (horizon === "task") return ttl.task_days;
+  if (type === "decision" || type === "architecture_constraint") return ttl.knowledge_days;
+  return baseTtlDays(kind, ttl);
 }
 
 export function addDays(iso: string, days: number): string {
@@ -175,6 +175,8 @@ export interface DecideTierInput {
   /** `supersedes_memory_id` points at a live row or the row is an open proposal's candidate (§5.7 step 7). */
   isReplacementRow: boolean;
   now: string;
+  /** 0.6.0-rc.4 (design §5.2): the TTL day counts (`config.ttl`); required so no caller silently falls back to the defaults. */
+  ttl: TtlConfig;
   /** Scanner verdict on the stored text (defaults to true: the validator already rejected unsafe facts). */
   scanSafe?: boolean;
   /**
@@ -184,7 +186,7 @@ export interface DecideTierInput {
    * Ignored under `standard`, `shadow` and `off`, where those types are candidate `type`.
    */
   knowledgeCapsRemaining?: { day: number };
-  /** 0.6.0-rc.2: the row's horizon; null / omitted = unknown = durable. A `task` row gets the 7-day TTL (tierTtlDays). */
+  /** 0.6.0-rc.2: the row's horizon; null / omitted = unknown = durable. A `task` row gets the `ttl.task_days` TTL (tierTtlDays). */
   horizon?: Horizon | null;
   /**
    * 0.6.0-rc.3 (`full` only): the row's origin episode carried the decision marker (what the callers read with
@@ -275,7 +277,7 @@ function decideTierFull(input: DecideTierInput): TierDecision {
     if (evidence < FULL_ACTIVATION_MIN_EVIDENCE) return { status: "candidate", reason: "evidence" };
     if (input.capsRemaining.episode <= 0 || input.capsRemaining.day <= 0) return { status: "candidate", reason: "cap" };
   }
-  return activeDecision(input.now, tierTtlDays(input.knowledgeKind, input.horizon, memory.type));
+  return activeDecision(input.now, tierTtlDays(input.knowledgeKind, input.horizon, memory.type, input.ttl));
 }
 
 /**
@@ -305,5 +307,5 @@ export function decideTier(input: DecideTierInput): TierDecision {
   if (input.capsRemaining.episode <= 0 || input.capsRemaining.day <= 0) return { status: "candidate", reason: "cap" };
   if (input.autonomyLevel === "shadow") return { status: "candidate", reason: "autonomy", shadow: "active" };
 
-  return activeDecision(input.now, tierTtlDays(input.knowledgeKind, input.horizon, memory.type));
+  return activeDecision(input.now, tierTtlDays(input.knowledgeKind, input.horizon, memory.type, input.ttl));
 }

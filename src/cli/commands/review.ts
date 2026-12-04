@@ -88,7 +88,7 @@ export function applyReviewKey(db: SqlJsDatabase, item: ReviewItem, key: Exclude
       return { effects: ["target:promoted(human)", "proposal:left_open"], memories: [promoted], wrote: true };
     }
     const accept = key === "a" || key === "p";
-    const decision = decideProposal(db, { proposalId: proposal.id, decidedBy: "human", accept, now: options.now, note: "hm review" });
+    const decision = decideProposal(db, { proposalId: proposal.id, decidedBy: "human", accept, now: options.now, note: "hm review", ttl: options.config.ttl });
     return { effects: [`proposal:${accept ? "accepted" : "rejected"}`, ...decision.effects], memories: decision.memories, wrote: true };
   }
 

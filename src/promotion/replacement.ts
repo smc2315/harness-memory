@@ -33,6 +33,7 @@
 
 import type { Database as SqlJsDatabase } from "sql.js";
 
+import type { TtlConfig } from "../core/config";
 import { createDeterministicId, digestText } from "../core/ids";
 import { ProposalRepository, type ProposalRecord } from "../db/repositories/proposals";
 import { MemoryRepository, type MemoryRecord } from "../memory/repository";
@@ -178,6 +179,8 @@ export interface ApplySupersedeInput {
   source: "sweep" | "extraction";
   /** audit_log.session_id: reconcile knows the episode's session, the sweep has none. */
   sessionId?: string | null;
+  /** 0.6.0-rc.4: `config.ttl`, forwarded to decideProposal for the replacement's TTL. */
+  ttl: TtlConfig;
 }
 
 export interface ApplySupersedeResult {
@@ -232,6 +235,7 @@ export function applySupersedeResolution(db: SqlJsDatabase, input: ApplySupersed
     note: FULL_AUTONOMY_DECISION_NOTE,
     transitionReason: input.transitionReason,
     runId: input.runId ?? null,
+    ttl: input.ttl,
   });
   resolution.result.replacementActivated = decision.effects.includes("replacement:active");
   resolution.result.proposalsAccepted.push(proposal.id);

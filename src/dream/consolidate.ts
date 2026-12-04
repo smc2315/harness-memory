@@ -147,11 +147,11 @@ function writeAudit(db: SqlJsDatabase, eventType: string, id: string, summary: s
 // Steps on the database
 // ---------------------------------------------------------------------------------------------
 
-function fireAndOverride(db: SqlJsDatabase, repository: MemoryRepository, now: string, report: DreamReport): boolean {
+function fireAndOverride(db: SqlJsDatabase, repository: MemoryRepository, config: HarnessConfig, now: string, report: DreamReport): boolean {
   let changed = false;
   for (const memory of repository.list({ authority: "auto", status: LIVE_STATUSES })) {
     if (memory.status === "active" && memory.lastFiredAt !== null) {
-      const extended = extendTtlOnFire(db, memory.id, { lastFiredAt: memory.lastFiredAt });
+      const extended = extendTtlOnFire(db, memory.id, { lastFiredAt: memory.lastFiredAt, ttl: config.ttl });
       if (extended.applied) {
         report.ttlExtended.push(memory.id);
         changed = true;
@@ -207,7 +207,7 @@ function closeActivationProposals(repository: MemoryRepository, proposals: Propo
  * replacement is judged on its own merits, §2.1 rule 5), and the stored text scanned again — the validator rejected
  * unsafe facts when the row was written, but legacy / imported text never passed it.
  */
-function sweepTierInput(memory: MemoryRecord, provenance: ProvenanceRepository, remaining: number, now: string): DecideTierInput {
+function sweepTierInput(memory: MemoryRecord, provenance: ProvenanceRepository, remaining: number, now: string, config: HarnessConfig): DecideTierInput {
   return {
     memory: {
       type: memory.type,
@@ -229,6 +229,7 @@ function sweepTierInput(memory: MemoryRecord, provenance: ProvenanceRepository, 
     scanSafe: scanMemoryContent(memory.summary, memory.details).safe,
     horizon: memory.horizon,
     now,
+    ttl: config.ttl,
   };
 }
 
@@ -325,7 +326,7 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
   const heldBack = new Set<string>();
   let changed = false;
   // §2.1 rule 5 as the sweep judges it, with the budget left at the time of the call; rule 4b asks it about chain replacements too.
-  const passesTier = (candidate: MemoryRecord): boolean => decideTier(sweepTierInput(candidate, provenance, remaining, now)).status === "active";
+  const passesTier = (candidate: MemoryRecord): boolean => decideTier(sweepTierInput(candidate, provenance, remaining, now, config)).status === "active";
 
   for (const [index, proposal] of proposals.listOpen({ kind: "supersede" }).sort(byAge).entries()) {
     if (remaining <= 0) break;
@@ -333,7 +334,7 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
       const check = checkSupersedeResolution(db, proposal.id, { passesTier });
       if (!check.ok) return null;
       if (check.needsTierDecision && !passesTier(check.candidate)) return null;
-      const result = applySupersedeResolution(db, { proposalId: proposal.id, now, transitionReason: FULL_SWEEP_TRANSITION_REASON, source: "sweep" });
+      const result = applySupersedeResolution(db, { proposalId: proposal.id, now, transitionReason: FULL_SWEEP_TRANSITION_REASON, source: "sweep", ttl: config.ttl });
       if (result.replacementActivated) {
         const activated = repository.getById(result.replacementId) ?? check.candidate;
         writeActivationAudit(db, activated, result.proposalsClosed, { proposalId: proposal.id, superseded: result.superseded }, now);
@@ -360,7 +361,7 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
     if (target === null || target.authority !== "auto" || target.status !== "active") continue;
     const outcome = inSavepoint(db, `sp_sweep_demote_${String(index)}`, () => {
       proposals.recomputeDerived(proposal.id);
-      const demotion = evaluateAutoDemotion(db, { proposalId: proposal.id, now, transitionReason: FULL_SWEEP_TRANSITION_REASON });
+      const demotion = evaluateAutoDemotion(db, { proposalId: proposal.id, now, transitionReason: FULL_SWEEP_TRANSITION_REASON, ttl: config.ttl });
       const replacementId = proposal.candidateMemoryId;
       const activated = demotion.applied && replacementId !== null && demotion.decision?.effects.includes("replacement:active") === true;
       let closed: string[] = [];
@@ -390,7 +391,7 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
     const supersedesLive = current.supersedesMemoryId !== null && resolveTargetRow(repository, current.supersedesMemoryId) !== null;
     if (supersedesLive || proposals.listOpen({ candidateId: current.id }).length > 0) continue;
     if (humanRejectedActivation(proposals, current.id)) continue;
-    const decision = decideTier(sweepTierInput(current, provenance, remaining, now));
+    const decision = decideTier(sweepTierInput(current, provenance, remaining, now, config));
     if (decision.status !== "active") continue;
 
     const outcome = inSavepoint(db, `sp_sweep_act_${String(index)}`, () => {
@@ -920,7 +921,7 @@ export async function runDream(db: SqlJsDatabase, options: DreamOptions): Promis
     }
   };
 
-  step("fire", () => fireAndOverride(db, repository, now, report));
+  step("fire", () => fireAndOverride(db, repository, config, now, report));
   step("sweep", () => fullSweep(db, repository, config, now, report));
   step("ttl", () => ttlExpiry(db, repository, config, now, report));
   step("expiry", () => candidateAndProposalExpiry(db, repository, config, now, report));

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Database as SqlJsDatabase } from "sql.js";
 
-import { DEFAULT_CONFIG, type HarnessConfig } from "../src/core/config";
+import { DEFAULT_CONFIG, DEFAULT_TTL, type HarnessConfig } from "../src/core/config";
 import type { LedgerLine, SessionState } from "../src/core/ledger-types";
 import { ledgerFile, resolvePaths, stateDirectories, stateFile, type HarnessPaths } from "../src/core/paths";
 import { META_KEYS, MetaRepository } from "../src/db/repositories/meta";
@@ -170,7 +170,7 @@ describe("proposals opened by the consolidator", () => {
     const row = memories.create(humanMemory({ type: "pitfall", lifecycleTriggers: ["before_tool", "before_model"], triggerSignature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "(a+)+$" } }));
     const first = await dream(isoPlus(T0, { hours: 1 }));
     const proposalId = first.report.fixSignatureProposals[0]!;
-    decideProposal(db, { proposalId, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 2 }) });
+    decideProposal(db, { proposalId, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 2 }), ttl: DEFAULT_TTL });
     expect(memories.getById(row.id)).toMatchObject({ status: "active", triggerSignature: expect.objectContaining({ pattern: "(a+)+$" }) });
 
     const nextDay = await dream(isoPlus(T0, { days: 1 }));
@@ -315,8 +315,8 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
     const activatePolicy = openOrSupportProposal(db, { kind: "activate_policy", targetMemoryId: policy.id, rationale: "activate_policy: policy row", confidence: 0.85, createdBy: "extractor", now: T0, expiresInDays: 30 });
     const activateGlobal = openOrSupportProposal(db, { kind: "activate_global", targetMemoryId: global.id, rationale: "activate_global: repo-wide row", confidence: 0.85, createdBy: "extractor", now: T0, expiresInDays: 30 });
     const expiredProposal = openOrSupportProposal(db, { kind: "activate_policy", targetMemoryId: expired.id, rationale: "activate_policy: expired, not rejected", confidence: 0.85, createdBy: "extractor", now: T0, expiresInDays: 30 });
-    decideProposal(db, { proposalId: activatePolicy.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
-    decideProposal(db, { proposalId: activateGlobal.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
+    decideProposal(db, { proposalId: activatePolicy.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
+    decideProposal(db, { proposalId: activateGlobal.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
     const proposals = new ProposalRepository(db);
     // An expired (not rejected) activate_* proposal is no human decision: the sweep closes it and activates the row.
     expect(proposals.expire(isoPlus(T0, { days: 31 }))).toEqual([expiredProposal.proposalId]);
@@ -1069,14 +1069,14 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
     // hm review, day 1: the user rejected a stale claim on this row.
     const defended = activeRow();
     const staleClaim = proposals.create({ kind: "stale", targetMemoryId: defended.id, rationale: "stale: no longer true", confidence: 0.8, createdBy: "extractor", now: T0 });
-    decideProposal(db, { proposalId: staleClaim.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
+    decideProposal(db, { proposalId: staleClaim.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
     const defendedReplacement = sweepCandidate({ supersedesMemoryId: defended.id, ...bornAt(1) });
     const defendedContest = contested(defended.id, defendedReplacement.id);
     // The user rejected this replacement's activate_global.
     const replaced = activeRow();
     const declined = sweepCandidate({ supersedesMemoryId: replaced.id, ...bornAt(2) });
     const activateGlobal = proposals.create({ kind: "activate_global", targetMemoryId: declined.id, rationale: "activate_global: repo-wide row", confidence: 0.85, createdBy: "extractor", now: T0 });
-    decideProposal(db, { proposalId: activateGlobal.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
+    decideProposal(db, { proposalId: activateGlobal.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
     const declinedContest = contested(replaced.id, declined.id);
     // Control: the same two blocks against a row nobody defended resolve.
     const plainTarget = activeRow();

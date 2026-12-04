@@ -1061,7 +1061,7 @@ function reinforceRow(state: RunState, normalized: NormalizedFact, target: Memor
 
   if (target.authority === "auto") {
     if (target.status === "active" || target.status === "stale") {
-      revalidateMemory(state.db, target.id, { now: state.ctx.now, closedAt });
+      revalidateMemory(state.db, target.id, { now: state.ctx.now, closedAt, ttl: state.ctx.config.ttl });
       if (target.status === "stale" && target.statusReason === "ttl_expired") {
         transitionMemory(state.db, { memoryId: target.id, to: "active", actor: "auto_rule", reason: "reinforce", now: state.ctx.now, runId: state.runId });
       }
@@ -1121,7 +1121,7 @@ function supportProposal(state: RunState, normalized: NormalizedFact, target: Me
   });
   if (opened.proposalId === null) return null;
   state.proposalIds.push(opened.proposalId);
-  const demotion = evaluateAutoDemotion(state.db, { proposalId: opened.proposalId, now: state.ctx.now, runId: state.runId });
+  const demotion = evaluateAutoDemotion(state.db, { proposalId: opened.proposalId, now: state.ctx.now, runId: state.runId, ttl: state.ctx.config.ttl });
   const detail = demotion.applied ? `auto_demotion:${demotion.decision?.effects.join("|") ?? ""}` : `support=${String(opened.supportCount)}/${String(opened.supportSessions)} (${demotion.reason})`;
   return { proposalId: opened.proposalId, detail };
 }
@@ -1312,7 +1312,7 @@ function tierInputFor(state: RunState, memory: MemoryRecord, isReplacementRow: b
       day: config.extraction.max_auto_activations_per_day - state.activatedToday,
     },
     // 0.6.0-rc.2 (`full`): decision / architecture_constraint rows have their own daily budget (design §1) and the
-    // row's horizon sets the TTL (task → 7 days). Both are ignored by the `standard` / `shadow` / `off` chain.
+    // row's horizon sets the TTL (task → `ttl.task_days`). Both are ignored by the `standard` / `shadow` / `off` chain.
     knowledgeCapsRemaining: { day: config.extraction.max_auto_knowledge_activations_per_day - state.knowledgeActivatedToday },
     horizon: memory.horizon,
     autonomyLevel: config.autonomy_level,
@@ -1322,6 +1322,7 @@ function tierInputFor(state: RunState, memory: MemoryRecord, isReplacementRow: b
     // v0.6 (or was imported) is scanned here so a legacy candidate cannot auto-activate with unsafe text.
     scanSafe: scanMemoryContent(memory.summary, memory.details).safe,
     now: state.ctx.now,
+    ttl: config.ttl,
   };
 }
 
@@ -1379,6 +1380,7 @@ function resolveContest(state: RunState, proposalId: string): ContestResolution 
     runId: state.runId,
     source: "extraction",
     sessionId: state.descriptor.session_id,
+    ttl: state.ctx.config.ttl,
   });
   return { proposalId, replacement: check.candidate, result };
 }

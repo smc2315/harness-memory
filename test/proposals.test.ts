@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, test } from "vitest";
 import type { Database as SqlJsDatabase } from "sql.js";
 
-import { DEFAULT_CONFIG } from "../src/core/config";
+import { DEFAULT_CONFIG, DEFAULT_TTL } from "../src/core/config";
 import { AuthorityViolationError } from "../src/core/errors";
 import { resolvePaths } from "../src/core/paths";
 import type { ProposalKind } from "../src/core/vocabulary";
@@ -86,7 +86,7 @@ describe("openOrSupportProposal", () => {
   test("a claim rejected within 30 days is skipped; after 30 days it opens again", () => {
     const target = memories.create(autoMemory({ status: "active" }));
     const first = openOrSupportProposal(db, { kind: "stale", targetMemoryId: target.id, rationale: "r", confidence: 0.7, createdBy: "extractor", now: T0 });
-    decideProposal(db, { proposalId: first.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { days: 1 }) });
+    decideProposal(db, { proposalId: first.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { days: 1 }), ttl: DEFAULT_TTL });
     const soon = openOrSupportProposal(db, { kind: "stale", targetMemoryId: target.id, rationale: "r", confidence: 0.7, createdBy: "extractor", now: isoPlus(T0, { days: 10 }) });
     expect(soon).toMatchObject({ proposalId: null, created: false, skipped: "recent_reject" });
     const later = openOrSupportProposal(db, { kind: "stale", targetMemoryId: target.id, rationale: "r", confidence: 0.7, createdBy: "extractor", now: isoPlus(T0, { days: 40 }) });
@@ -105,7 +105,7 @@ describe("decideProposal", () => {
     const target = memories.create(humanMemory({ summary: "Old rule" }));
     const replacement = memories.create(autoMemory({ summary: "New rule", supersedesMemoryId: target.id }));
     const opened = openOrSupportProposal(db, { kind: "supersede", targetMemoryId: target.id, candidateMemoryId: replacement.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
-    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: isoPlus(T0, { hours: 1 }), note: "ok" });
+    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: isoPlus(T0, { hours: 1 }), note: "ok", ttl: DEFAULT_TTL });
     expect(result.effects).toEqual(["target:superseded", "replacement:active"]);
     expect(result.proposal.status).toBe("accepted");
     const oldRow = memories.getById(target.id)!;
@@ -124,7 +124,7 @@ describe("decideProposal", () => {
     const target = memories.create(humanMemory());
     const replacement = memories.create(autoMemory({ supersedesMemoryId: target.id }));
     const opened = openOrSupportProposal(db, { kind: "supersede", targetMemoryId: target.id, candidateMemoryId: replacement.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
-    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: T0 });
+    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: T0, ttl: DEFAULT_TTL });
     expect(result.effects).toEqual(["replacement:rejected"]);
     expect(memories.getById(replacement.id)?.status).toBe("rejected");
     expect(memories.getById(target.id)?.status).toBe("active");
@@ -137,7 +137,7 @@ describe("decideProposal", () => {
     // `hm memory:reject <replacement>` while the proposal is still open
     transitionMemory(db, { memoryId: replacement.id, to: "rejected", actor: "human", reason: "cli:memory:reject", now: isoPlus(T0, { hours: 1 }) });
 
-    const error = captureError(() => decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: isoPlus(T0, { hours: 2 }) }));
+    const error = captureError(() => decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: isoPlus(T0, { hours: 2 }), ttl: DEFAULT_TTL }));
     expect(error).toBeInstanceOf(ProposalNotApplicableError);
     expect(error).toBeInstanceOf(InvalidMemoryTransitionError);
     expect(error).toMatchObject({ code: "candidate_not_live", proposalId: opened.proposalId, kind: "supersede" });
@@ -149,7 +149,7 @@ describe("decideProposal", () => {
     expect(new TransitionRepository(db).listForMemory(target.id)).toEqual([]);
 
     // the way out is a reject: the proposal closes and the target is unflagged
-    const rejected = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 3 }) });
+    const rejected = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 3 }), ttl: DEFAULT_TTL });
     expect(rejected.proposal.status).toBe("rejected");
     expect(rejected.effects).toEqual([]);
     expect(memories.getById(target.id)).toMatchObject({ status: "active", contested: 0, openProposalId: null });
@@ -158,14 +158,14 @@ describe("decideProposal", () => {
   test("auto_rule may not accept activate_policy / activate_global / merge", () => {
     const target = memories.create(autoMemory({ type: "policy" }));
     const opened = openOrSupportProposal(db, { kind: "activate_policy", targetMemoryId: target.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
-    expect(() => decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "auto_rule", accept: true, now: T0 })).toThrow(AuthorityViolationError);
+    expect(() => decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "auto_rule", accept: true, now: T0, ttl: DEFAULT_TTL })).toThrow(AuthorityViolationError);
     expect(proposals.getById(opened.proposalId!)?.status).toBe("open");
   });
 
   test("accepting activate_policy promotes the candidate to an active human row", () => {
     const target = memories.create(autoMemory({ type: "policy", ttlExpiresAt: isoPlus(T0, { days: 7 }) }));
     const opened = openOrSupportProposal(db, { kind: "activate_policy", targetMemoryId: target.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
-    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: T0 });
+    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: T0, ttl: DEFAULT_TTL });
     expect(result.effects).toEqual(["target:active(human)"]);
     const row = memories.getById(target.id)!;
     expect(row).toMatchObject({ status: "active", authority: "human", ttlExpiresAt: null, promotionSource: "manual" });
@@ -179,7 +179,7 @@ describe("decideProposal", () => {
       trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm test" },
     });
     const opened = openOrSupportProposal(db, { kind: "fix_scope", targetMemoryId: target.id, rationale, confidence: 0.5, createdBy: "migration", now: T0 });
-    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: T0 });
+    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: T0, ttl: DEFAULT_TTL });
     expect(result.effects).toEqual(["target:scope_applied", "target:authority_human"]);
     const row = memories.getById(target.id)!;
     expect(row.scopeGlob).toBe("src/db/**");
@@ -193,7 +193,7 @@ describe("decideProposal", () => {
     const target = memories.create(humanMemory({ triggerSignature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "(a+)+$" } }));
     const rationale = withProposalPayload("fix", { trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm" } });
     const opened = openOrSupportProposal(db, { kind: "fix_signature", targetMemoryId: target.id, rationale, confidence: 0.5, createdBy: "consolidator", now: T0 });
-    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: T0 });
+    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: T0, ttl: DEFAULT_TTL });
     expect(result.effects[0]).toMatch(/^signature_dropped:signature_unspecific/);
     expect(memories.getById(target.id)?.triggerSignature).toBeNull();
   });
@@ -210,7 +210,7 @@ describe("decideProposal", () => {
       now: T0,
       expiresInDays: 90,
     });
-    const error = captureError(() => decideProposal(db, { proposalId: fixScope.proposalId!, decidedBy: "human", accept: true, now: T0 }));
+    const error = captureError(() => decideProposal(db, { proposalId: fixScope.proposalId!, decidedBy: "human", accept: true, now: T0, ttl: DEFAULT_TTL }));
     expect(error).toBeInstanceOf(ProposalNotApplicableError);
     expect(error).toMatchObject({ code: "payload_missing", kind: "fix_scope" });
     expect(memories.getById(legacy.id)).toMatchObject({ scopeGlob: "**/*", lifecycleTriggers: ["before_model"], needsScope: 1, authority: "auto", status: "active", openProposalId: fixScope.proposalId });
@@ -227,12 +227,12 @@ describe("decideProposal", () => {
       createdBy: "consolidator",
       now: T0,
     });
-    expect(() => decideProposal(db, { proposalId: fixSignature.proposalId!, decidedBy: "human", accept: true, now: T0 })).toThrow(ProposalNotApplicableError);
+    expect(() => decideProposal(db, { proposalId: fixSignature.proposalId!, decidedBy: "human", accept: true, now: T0, ttl: DEFAULT_TTL })).toThrow(ProposalNotApplicableError);
     expect(memories.getById(human.id)?.triggerSignature).toEqual(broken);
     expect(proposals.getById(fixSignature.proposalId!)?.status).toBe("open");
 
     // Rejecting stays possible and is the only decision such a proposal takes.
-    expect(decideProposal(db, { proposalId: fixSignature.proposalId!, decidedBy: "human", accept: false, now: T0 }).proposal.status).toBe("rejected");
+    expect(decideProposal(db, { proposalId: fixSignature.proposalId!, decidedBy: "human", accept: false, now: T0, ttl: DEFAULT_TTL }).proposal.status).toBe("rejected");
 
     // With a payload the same kind still applies it (the 019 proposal could be re-opened with one by a future editor).
     const withPayload = openOrSupportProposal(db, { kind: "fix_scope", targetMemoryId: legacy.id, rationale: withProposalPayload("set the scope", { scope_glob: "src/db/**" }), confidence: 0.5, createdBy: "migration", now: isoPlus(T0, { hours: 1 }), rejectSkipDays: 0 });
@@ -245,7 +245,7 @@ describe("decideProposal", () => {
     insertEpisode(db, { id: "ep-origin", session_id: "s1" });
     new ProvenanceRepository(db).insert({ memoryId: target.id, episodeId: "ep-origin", eventSeq: 1, relation: "origin", confidence: 0.8, createdAt: T0 });
     const opened = openOrSupportProposal(db, { kind: "revalidate", targetMemoryId: target.id, rationale: "ttl", confidence: 0.8, createdBy: "consolidator", now: T0 });
-    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: T0 });
+    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: T0, ttl: DEFAULT_TTL });
     expect(result.effects).toEqual(["target:revalidated"]);
     const row = memories.getById(target.id)!;
     expect(Date.parse(row.ttlExpiresAt!)).toBeGreaterThan(Date.parse(T0));
@@ -259,7 +259,7 @@ describe("decideProposal", () => {
     const proposalId = atTtl.report.revalidateProposals[0]!;
 
     const rejectedAt = isoPlus(T0, { days: 31, hours: 1 });
-    const result = decideProposal(db, { proposalId, decidedBy: "human", accept: false, now: rejectedAt });
+    const result = decideProposal(db, { proposalId, decidedBy: "human", accept: false, now: rejectedAt, ttl: DEFAULT_TTL });
     expect(result.proposal).toMatchObject({ status: "rejected", decidedBy: "human" });
     expect(result.effects).toEqual(["target:stale(ttl_expired)"]);
     expect(result.memories.map((memory) => memory.id)).toEqual([target.id]);
@@ -280,7 +280,7 @@ describe("decideProposal", () => {
     const other = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: -1 }), summary: "Already demoted meanwhile" }));
     const opened = openOrSupportProposal(db, { kind: "revalidate", targetMemoryId: other.id, rationale: "ttl", confidence: 0.8, createdBy: "consolidator", now: T0 });
     transitionMemory(db, { memoryId: other.id, to: "stale", actor: "human", reason: "cli:memory:demote", now: T0 });
-    const unchanged = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
+    const unchanged = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
     expect(unchanged.effects).toEqual([]);
     expect(memories.getById(other.id)).toMatchObject({ status: "stale", statusReason: "human" });
   });
@@ -289,7 +289,7 @@ describe("decideProposal", () => {
     const older = memories.create(autoMemory({ status: "active", summary: "Older", enforcement: "advise", aliases: ["a"], createdAt: T0, updatedAt: T0 }));
     const newer = memories.create(autoMemory({ status: "active", summary: "Newer", enforcement: "soft_deny", aliases: ["b"], createdAt: isoPlus(T0, { hours: 1 }), updatedAt: isoPlus(T0, { hours: 1 }) }));
     const opened = openOrSupportProposal(db, { kind: "merge", targetMemoryId: older.id, candidateMemoryId: newer.id, rationale: "dup", confidence: 0.9, createdBy: "consolidator", now: T0 });
-    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: isoPlus(T0, { hours: 2 }) });
+    const result = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: true, now: isoPlus(T0, { hours: 2 }), ttl: DEFAULT_TTL });
     expect(result.effects).toEqual([`merge:survivor=${older.id}`]);
     const survivor = memories.getById(older.id)!;
     expect(survivor.enforcement).toBe("soft_deny");
@@ -303,7 +303,7 @@ describe("decideProposal", () => {
   test("stale accepted by auto_rule on a human row is refused before anything is written", () => {
     const target = memories.create(humanMemory());
     const opened = openOrSupportProposal(db, { kind: "stale", targetMemoryId: target.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
-    expect(() => decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "auto_rule", accept: true, now: T0 })).toThrow(AuthorityViolationError);
+    expect(() => decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "auto_rule", accept: true, now: T0, ttl: DEFAULT_TTL })).toThrow(AuthorityViolationError);
     expect(memories.getById(target.id)?.status).toBe("active");
     expect(proposals.getById(opened.proposalId!)?.status).toBe("open");
   });
@@ -326,23 +326,23 @@ describe("decideProposal", () => {
     };
 
     const byDefault = contest("Default reason");
-    decideProposal(db, { proposalId: byDefault.proposalId, decidedBy: "auto_rule", accept: true, now: T0 });
+    decideProposal(db, { proposalId: byDefault.proposalId, decidedBy: "auto_rule", accept: true, now: T0, ttl: DEFAULT_TTL });
     expect(reasonsOf(byDefault.target.id)).toEqual(["proposal:supersede"]);
     expect(reasonsOf(byDefault.replacement.id)).toEqual(["proposal:supersede"]);
 
     const sweep = contest("Sweep reason");
-    decideProposal(db, { proposalId: sweep.proposalId, decidedBy: "auto_rule", accept: true, now: T0, transitionReason: "full_sweep" });
+    decideProposal(db, { proposalId: sweep.proposalId, decidedBy: "auto_rule", accept: true, now: T0, transitionReason: "full_sweep", ttl: DEFAULT_TTL });
     expect(reasonsOf(sweep.target.id)).toEqual(["full_sweep"]);
     expect(reasonsOf(sweep.replacement.id)).toEqual(["full_sweep"]);
 
     const demoted = memories.create(autoMemory({ status: "active", summary: "Stale with the default reason" }));
     const stale = openOrSupportProposal(db, { kind: "stale", targetMemoryId: demoted.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
-    decideProposal(db, { proposalId: stale.proposalId!, decidedBy: "auto_rule", accept: true, now: T0 });
+    decideProposal(db, { proposalId: stale.proposalId!, decidedBy: "auto_rule", accept: true, now: T0, ttl: DEFAULT_TTL });
     expect(reasonsOf(demoted.id)).toEqual(["proposal:stale"]);
 
     // the reject path (a human reject drops the still-candidate replacement) carries a given reason as well
     const rejected = contest("Rejected with a reason");
-    decideProposal(db, { proposalId: rejected.proposalId, decidedBy: "human", accept: false, now: T0, transitionReason: "cli:review" });
+    decideProposal(db, { proposalId: rejected.proposalId, decidedBy: "human", accept: false, now: T0, transitionReason: "cli:review", ttl: DEFAULT_TTL });
     expect(reasonsOf(rejected.replacement.id)).toEqual(["cli:review"]);
     expect(reasonsOf(rejected.target.id)).toEqual([]);
   });
@@ -366,7 +366,7 @@ describe("decideProposal", () => {
 
     const candidateTarget = memories.create(autoMemory({ summary: "Candidate target" }));
     const first = contest(candidateTarget.id, "Replaces the candidate");
-    const resolved = decideProposal(db, { proposalId: first.proposalId, decidedBy: "auto_rule", accept: true, now, note: "full_autonomy" });
+    const resolved = decideProposal(db, { proposalId: first.proposalId, decidedBy: "auto_rule", accept: true, now, note: "full_autonomy", ttl: DEFAULT_TTL });
     expect(resolved.effects).toEqual(["target:superseded", "replacement:active"]);
     expect(resolved.proposal).toMatchObject({ status: "accepted", decidedBy: "auto_rule", decisionNote: "full_autonomy" });
     expect(memories.getById(candidateTarget.id)).toMatchObject({
@@ -386,7 +386,7 @@ describe("decideProposal", () => {
     const expiredTarget = memories.create(autoMemory({ status: "active", summary: "Expired target" }));
     transitionMemory(db, { memoryId: expiredTarget.id, to: "stale", actor: "expiry", reason: "ttl", now: T0 });
     const second = contest(expiredTarget.id, "Replaces the expired row");
-    expect(decideProposal(db, { proposalId: second.proposalId, decidedBy: "auto_rule", accept: true, now }).effects).toEqual([
+    expect(decideProposal(db, { proposalId: second.proposalId, decidedBy: "auto_rule", accept: true, now, ttl: DEFAULT_TTL }).effects).toEqual([
       "target:superseded",
       "replacement:active",
     ]);
@@ -397,7 +397,7 @@ describe("decideProposal", () => {
     const demotedTarget = memories.create(autoMemory({ status: "active", summary: "Demoted target" }));
     transitionMemory(db, { memoryId: demotedTarget.id, to: "stale", actor: "human", reason: "cli:memory:demote", now: T0 });
     const third = contest(demotedTarget.id, "Would replace the demoted row");
-    expect(() => decideProposal(db, { proposalId: third.proposalId, decidedBy: "auto_rule", accept: true, now })).toThrow(InvalidMemoryTransitionError);
+    expect(() => decideProposal(db, { proposalId: third.proposalId, decidedBy: "auto_rule", accept: true, now, ttl: DEFAULT_TTL })).toThrow(InvalidMemoryTransitionError);
     expect(memories.getById(demotedTarget.id)).toMatchObject({
       status: "stale",
       statusReason: "human",
@@ -425,9 +425,9 @@ describe("evaluateAutoDemotion", () => {
     insertEpisode(db, { id: "ep-s1", session_id: "s1" });
     insertEpisode(db, { id: "ep-s2", session_id: "s2" });
     const one = openOrSupportProposal(db, { kind: "stale", targetMemoryId: target.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support("ep-s1", "s1") });
-    expect(evaluateAutoDemotion(db, { proposalId: one.proposalId!, now: T0 })).toMatchObject({ applied: false, reason: "support_sessions" });
+    expect(evaluateAutoDemotion(db, { proposalId: one.proposalId!, now: T0, ttl: DEFAULT_TTL })).toMatchObject({ applied: false, reason: "support_sessions" });
     openOrSupportProposal(db, { kind: "stale", targetMemoryId: target.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support("ep-s2", "s2") });
-    const result = evaluateAutoDemotion(db, { proposalId: one.proposalId!, now: T0 });
+    const result = evaluateAutoDemotion(db, { proposalId: one.proposalId!, now: T0, ttl: DEFAULT_TTL });
     expect(result.applied).toBe(true);
     expect(memories.getById(target.id)?.status).toBe("stale");
     expect(proposals.getById(one.proposalId!)).toMatchObject({ status: "accepted", decidedBy: "auto_rule" });
@@ -439,11 +439,11 @@ describe("evaluateAutoDemotion", () => {
     insertEpisode(db, { id: "ep-s4", session_id: "s4" });
     const opened = openOrSupportProposal(db, { kind: "stale", targetMemoryId: target.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support("ep-s3", "s3") });
     openOrSupportProposal(db, { kind: "stale", targetMemoryId: target.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support("ep-s4", "s4") });
-    expect(evaluateAutoDemotion(db, { proposalId: opened.proposalId!, now: T0 })).toMatchObject({ applied: false, reason: "origin_human_signal_unmatched" });
+    expect(evaluateAutoDemotion(db, { proposalId: opened.proposalId!, now: T0, ttl: DEFAULT_TTL })).toMatchObject({ applied: false, reason: "origin_human_signal_unmatched" });
     expect(memories.getById(target.id)?.status).toBe("active");
 
     openOrSupportProposal(db, { kind: "stale", targetMemoryId: target.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support("ep-s4", "s4", { hasHumanSignal: 1 }) });
-    expect(evaluateAutoDemotion(db, { proposalId: opened.proposalId!, now: T0 }).applied).toBe(true);
+    expect(evaluateAutoDemotion(db, { proposalId: opened.proposalId!, now: T0, ttl: DEFAULT_TTL }).applied).toBe(true);
     expect(memories.getById(target.id)?.status).toBe("stale");
   });
 
@@ -457,7 +457,7 @@ describe("evaluateAutoDemotion", () => {
     // consolidate (3) with retention.proposal_days >= candidate_days: the candidate expires before the proposal does
     transitionMemory(db, { memoryId: replacement.id, to: "rejected", actor: "expiry", reason: "candidate older than 45 d", now: T0, statusReason: "expiry" });
 
-    expect(evaluateAutoDemotion(db, { proposalId: opened.proposalId!, now: T0 })).toEqual({ applied: false, reason: "candidate_not_live" });
+    expect(evaluateAutoDemotion(db, { proposalId: opened.proposalId!, now: T0, ttl: DEFAULT_TTL })).toEqual({ applied: false, reason: "candidate_not_live" });
     expect(memories.getById(target.id)).toMatchObject({ status: "active", supersededByMemoryId: null });
     expect(proposals.getById(opened.proposalId!)?.status).toBe("open");
   });
@@ -470,7 +470,7 @@ describe("evaluateAutoDemotion", () => {
       insertEpisode(db, { id: ids.s2, session_id: "s2" });
       const opened = openOrSupportProposal(db, { kind: "supersede", targetMemoryId: target.id, candidateMemoryId: replacement.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support(ids.s1, "s1") });
       openOrSupportProposal(db, { kind: "supersede", targetMemoryId: target.id, candidateMemoryId: replacement.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support(ids.s2, "s2") });
-      const result = evaluateAutoDemotion(db, { proposalId: opened.proposalId!, now: T0 });
+      const result = evaluateAutoDemotion(db, { proposalId: opened.proposalId!, now: T0, ttl: DEFAULT_TTL });
       expect(result).toMatchObject({ applied: true, reason: "accepted" });
       expect(result.decision?.effects).toEqual(["target:superseded", "replacement:active"]);
       expect(memories.getById(target.id)).toMatchObject({ status: "superseded", supersededByMemoryId: replacement.id });
@@ -505,13 +505,13 @@ describe("evaluateAutoDemotion", () => {
     const human = memories.create(humanMemory());
     const opened = openOrSupportProposal(db, { kind: "stale", targetMemoryId: human.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support("ep-h1", "s1") });
     openOrSupportProposal(db, { kind: "stale", targetMemoryId: human.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support("ep-h2", "s2") });
-    expect(evaluateAutoDemotion(db, { proposalId: opened.proposalId!, now: T0 })).toMatchObject({ applied: false, reason: "human_target" });
+    expect(evaluateAutoDemotion(db, { proposalId: opened.proposalId!, now: T0, ttl: DEFAULT_TTL })).toMatchObject({ applied: false, reason: "human_target" });
     expect(memories.getById(human.id)).toMatchObject({ status: "active", contested: 1 });
 
     const policy = memories.create(autoMemory({ type: "policy", status: "active" }));
     const p = openOrSupportProposal(db, { kind: "stale", targetMemoryId: policy.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support("ep-p1", "s1") });
     openOrSupportProposal(db, { kind: "stale", targetMemoryId: policy.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0, support: support("ep-p2", "s2") });
-    expect(evaluateAutoDemotion(db, { proposalId: p.proposalId!, now: T0 })).toMatchObject({ applied: false, reason: "policy" });
+    expect(evaluateAutoDemotion(db, { proposalId: p.proposalId!, now: T0, ttl: DEFAULT_TTL })).toMatchObject({ applied: false, reason: "policy" });
   });
 
   /** A supersede T → R supported from two sessions, written straight to the repository (openOrSupportProposal's 30-day skip is not in the way). */
@@ -530,11 +530,11 @@ describe("evaluateAutoDemotion", () => {
     const replacement = memories.create(autoMemory({ summary: "Replacement of the defended row", supersedesMemoryId: defended.id }));
     // hm review, day 1: the user keeps the row; the extractor claims the replacement from two sessions afterwards.
     const staleClaim = proposals.create({ kind: "stale", targetMemoryId: defended.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
-    decideProposal(db, { proposalId: staleClaim.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
+    decideProposal(db, { proposalId: staleClaim.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
     const later = isoPlus(T0, { hours: 2 });
     const contest = twoSessionSupersede(defended.id, replacement.id, ["ep-def-1", "ep-def-2"], later);
 
-    expect(evaluateAutoDemotion(db, { proposalId: contest, now: later })).toEqual({ applied: false, reason: "target_human_rejected" });
+    expect(evaluateAutoDemotion(db, { proposalId: contest, now: later, ttl: DEFAULT_TTL })).toEqual({ applied: false, reason: "target_human_rejected" });
     expect(memories.getById(defended.id)).toMatchObject({ status: "active", supersededByMemoryId: null });
     expect(memories.getById(replacement.id)).toMatchObject({ status: "candidate", ttlExpiresAt: null });
     expect(proposals.getById(contest)).toMatchObject({ status: "open", supportSessions: 2 });
@@ -545,8 +545,8 @@ describe("evaluateAutoDemotion", () => {
     const undefended = activeAuto("Row the auto rule declined to stale", { id: "ep-o-und" });
     const other = memories.create(autoMemory({ summary: "Replacement of the undefended row", supersedesMemoryId: undefended.id }));
     const autoReject = proposals.create({ kind: "stale", targetMemoryId: undefended.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
-    decideProposal(db, { proposalId: autoReject.id, decidedBy: "auto_rule", accept: false, now: isoPlus(T0, { hours: 1 }) });
-    const applied = evaluateAutoDemotion(db, { proposalId: twoSessionSupersede(undefended.id, other.id, ["ep-und-1", "ep-und-2"], later), now: later });
+    decideProposal(db, { proposalId: autoReject.id, decidedBy: "auto_rule", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
+    const applied = evaluateAutoDemotion(db, { proposalId: twoSessionSupersede(undefended.id, other.id, ["ep-und-1", "ep-und-2"], later), now: later, ttl: DEFAULT_TTL });
     expect(applied).toMatchObject({ applied: true, reason: "accepted" });
     expect(memories.getById(undefended.id)).toMatchObject({ status: "superseded", supersededByMemoryId: other.id });
     expect(memories.getById(other.id)?.status).toBe("active");
@@ -556,11 +556,11 @@ describe("evaluateAutoDemotion", () => {
     const target = activeAuto("Row with a declined replacement", { id: "ep-o-dec" });
     const declined = memories.create(autoMemory({ summary: "Replacement a human declined to activate", supersedesMemoryId: target.id }));
     const activateGlobal = proposals.create({ kind: "activate_global", targetMemoryId: declined.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
-    decideProposal(db, { proposalId: activateGlobal.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
+    decideProposal(db, { proposalId: activateGlobal.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
     const later = isoPlus(T0, { hours: 2 });
     const contest = twoSessionSupersede(target.id, declined.id, ["ep-dec-1", "ep-dec-2"], later);
 
-    expect(evaluateAutoDemotion(db, { proposalId: contest, now: later })).toEqual({ applied: false, reason: "candidate_human_rejected" });
+    expect(evaluateAutoDemotion(db, { proposalId: contest, now: later, ttl: DEFAULT_TTL })).toEqual({ applied: false, reason: "candidate_human_rejected" });
     expect(memories.getById(target.id)).toMatchObject({ status: "active", supersededByMemoryId: null });
     expect(memories.getById(declined.id)).toMatchObject({ status: "candidate", ttlExpiresAt: null });
     expect(proposals.getById(contest)).toMatchObject({ status: "open", supportSessions: 2 });
@@ -574,7 +574,7 @@ describe("evaluateAutoDemotion", () => {
     proposals.addSupport(staleClaim.id, { episodeId: "ep-dec-3", sessionId: "s-dec-3", confidence: 0.8, createdAt: later });
     proposals.addSupport(staleClaim.id, { episodeId: "ep-dec-4", sessionId: "s-dec-4", confidence: 0.8, createdAt: later });
     proposals.recomputeDerived(staleClaim.id);
-    expect(evaluateAutoDemotion(db, { proposalId: staleClaim.id, now: later })).toMatchObject({ applied: true, reason: "accepted" });
+    expect(evaluateAutoDemotion(db, { proposalId: staleClaim.id, now: later, ttl: DEFAULT_TTL })).toMatchObject({ applied: true, reason: "accepted" });
     expect(memories.getById(target.id)?.status).toBe("stale");
     expect(memories.getById(declined.id)?.status).toBe("candidate");
   });
@@ -641,7 +641,7 @@ describe("shared proposal helpers (0.6.0-rc.3 §2.1)", () => {
       }).proposalId!;
     expect(humanRejectedContest(proposals, target.id)).toBe(false);
 
-    decideProposal(db, { proposalId: open("stale", T0), decidedBy: "auto_rule", accept: false, now: T0 });
+    decideProposal(db, { proposalId: open("stale", T0), decidedBy: "auto_rule", accept: false, now: T0, ttl: DEFAULT_TTL });
     expect(humanRejectedContest(proposals, target.id)).toBe(false);
 
     open("supersede", T0, replacement.id);
@@ -649,7 +649,7 @@ describe("shared proposal helpers (0.6.0-rc.3 §2.1)", () => {
     expect(humanRejectedContest(proposals, target.id)).toBe(false);
 
     // a declined activation is humanRejectedActivation's business (checked on the replacement), not a contest
-    decideProposal(db, { proposalId: open("activate_global", T0), decidedBy: "human", accept: false, now: T0 });
+    decideProposal(db, { proposalId: open("activate_global", T0), decidedBy: "human", accept: false, now: T0, ttl: DEFAULT_TTL });
     expect(humanRejectedContest(proposals, target.id)).toBe(false);
 
     // the memory as the rejected proposal's candidate is not a contest on it
@@ -663,12 +663,12 @@ describe("shared proposal helpers (0.6.0-rc.3 §2.1)", () => {
       createdBy: "extractor",
       now: T0,
     });
-    decideProposal(db, { proposalId: asCandidate.proposalId!, decidedBy: "human", accept: false, now: T0 });
+    decideProposal(db, { proposalId: asCandidate.proposalId!, decidedBy: "human", accept: false, now: T0, ttl: DEFAULT_TTL });
     expect(humanRejectedContest(proposals, target.id)).toBe(false);
     expect(humanRejectedContest(proposals, otherTarget.id)).toBe(true);
 
     const later = isoPlus(T0, { hours: 1 });
-    decideProposal(db, { proposalId: open("stale", later), decidedBy: "human", accept: false, now: later });
+    decideProposal(db, { proposalId: open("stale", later), decidedBy: "human", accept: false, now: later, ttl: DEFAULT_TTL });
     expect(humanRejectedContest(proposals, target.id)).toBe(true);
   });
 });
