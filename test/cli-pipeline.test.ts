@@ -3,12 +3,12 @@
  * (spec §9.3, §9.4 F3, §6.2, §11) against a temp `.harness-memory` created through the Store.
  */
 
-import { existsSync, rmSync, statSync } from "node:fs";
+import { existsSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import type { ExtractDryRunReport } from "../src/cli/commands/extract";
 import type { MemoryListReport } from "../src/cli/commands/memory-list";
-import type { MemoryWhyReport } from "../src/cli/commands/memory-why";
+import type { MemoryWhyPromptReport, MemoryWhyReport } from "../src/cli/commands/memory-why";
 import type { QueueListReport, QueueMutationReport, QueueShowReport } from "../src/cli/commands/queue";
 import type { TraceReport } from "../src/cli/commands/trace";
 import { renderDreamReport, renderWorkerResult } from "../src/cli/lib/worker-run";
@@ -478,5 +478,106 @@ describe("hm memory:why", () => {
 
     const text = await runHm(project, ["memory:why", "--tool", "Bash", "--target", "git rebase origin/main", "--session", SESSION_KEY], clockOptions());
     expect(text.stdout).toContain("recently_fired");
+  });
+
+  /** Four active before_model rows: a baseline row, a global row with a Korean alias, a `src/db/**`-scoped row and a row only the prefix expansion `test` → `testing` reaches. Other fields: `humanMemory` defaults. */
+  async function seedPromptCorpus(): Promise<{ baselineId: string; globalId: string; scopedId: string; prefixOnlyId: string }> {
+    const ids = { baselineId: "", globalId: "", scopedId: "", prefixOnlyId: "" };
+    await seedProject(project, (db) => {
+      const memories = new MemoryRepository(db, { clock: () => CLI_NOW });
+      ids.baselineId = memories.create(humanMemory({ type: "policy", summary: "Always run eslint before committing", scopeGlob: "**/*", activationClass: "baseline", lifecycleTriggers: ["before_model"] })).id;
+      ids.globalId = memories.create(humanMemory({ type: "workflow", summary: "Use pnpm instead of npm for every script", scopeGlob: "**/*", aliases: ["패키지 매니저"], lifecycleTriggers: ["before_model"] })).id;
+      ids.scopedId = memories.create(humanMemory({ type: "workflow", summary: "Free sql.js statements in finally blocks", scopeGlob: "src/db/**", lifecycleTriggers: ["before_model"] })).id;
+      ids.prefixOnlyId = memories.create(humanMemory({ type: "workflow", summary: "Publishing needs a green testing pipeline", scopeGlob: "**/*", lifecycleTriggers: ["before_model"] })).id;
+    });
+    return ids;
+  }
+
+  test("--prompt explains the before_model injection: items with matched terms, near misses, grouped suppressions, path tokens, content stems", async () => {
+    const { baselineId, globalId, scopedId, prefixOnlyId } = await seedPromptCorpus();
+
+    const hit = (await runHm(project, ["memory:why", "--prompt", "should I use pnpm or npm for scripts?", "--json"], clockOptions())).json<MemoryWhyPromptReport>();
+    expect(hit.snapshot).toMatchObject({ source: "file", stale: false, memories: 4 });
+    expect(hit.lexical).toEqual({ source: "file", documents: 4 });
+    expect(hit.gates).toEqual({ min_score: 0.35, min_term_matches: 2 });
+    expect(hit.tail).toEqual({ session: null, last_scope_ref: null });
+    expect(hit.path_tokens).toEqual([]);
+    expect(hit.content_stems).toEqual(["use", "pnpm", "npm", "scripts"]);
+    expect(hit.activated.map((item) => item.id)).toEqual([baselineId, globalId]);
+    expect(hit.activated[0]).toMatchObject({ source: "baseline", lexical_norm: null, query_terms: [] });
+    const globalItem = hit.activated[1]!;
+    expect(globalItem.source).toBe("lexical");
+    expect([...globalItem.query_terms].sort()).toEqual(["npm", "pnpm", "use"]);
+    expect(globalItem.lexical_norm).toBeGreaterThanOrEqual(0.35);
+    expect(hit.suppressed_by_kind).toEqual([
+      { kind: "scope_mismatch", count: 1, ids: [scopedId] },
+      { kind: "retrieval_miss", count: 1, ids: [prefixOnlyId] },
+    ]);
+    expect(hit.near_misses).toEqual([]);
+    expect(hit.recall).toEqual([]);
+    expect(hit.text).toContain("[harness-memory] WORKFLOW (human): Use pnpm instead of npm for every script");
+
+    const gated = (await runHm(project, ["memory:why", "--prompt", "pnpm test", "--json"], clockOptions())).json<MemoryWhyPromptReport>();
+    expect(gated.content_stems).toEqual(["pnpm", "test"]);
+    expect(gated.activated.map((item) => item.id)).toEqual([baselineId, globalId]);
+    expect(gated.suppressed_by_kind).toContainEqual({ kind: "low_coverage", count: 1, ids: [prefixOnlyId] });
+    expect(gated.suppressed.find((entry) => entry.id === prefixOnlyId)?.reason).toBe("matched 1 of 2 query terms");
+    expect(gated.near_misses).toEqual([{ id: prefixOnlyId, kind: "low_coverage", lexical_norm: expect.any(Number), query_terms: ["test"] }]);
+
+    const text = await runHm(project, ["memory:why", "--prompt", "pnpm test"], clockOptions());
+    expect(text.code).toBe(0);
+    expect(text.stdout).toContain("content stems [pnpm, test]");
+    expect(text.stdout).toContain("lexical from file (4 documents)");
+    expect(text.stdout).toContain("activated (2):");
+    expect(text.stdout).toContain("near misses (1):");
+    expect(text.stdout).toContain(`low_coverage (1): ${prefixOnlyId.slice(0, 8)}`);
+    expect(text.stdout).toContain("additionalContext:");
+    expect(text.stdout).not.toContain("snapshot predates the database");
+
+    const withPath = (await runHm(project, ["memory:why", "--prompt", "finally blocks for statements in src/db/store.ts?", "--json"], clockOptions())).json<MemoryWhyPromptReport>();
+    expect(withPath.path_tokens).toEqual(["src/db/store.ts"]);
+    expect(withPath.activated.map((item) => item.id)).toContain(scopedId);
+
+    expect((await runHm(project, ["memory:why", "--tool", "Bash", "--prompt", "pnpm test"])).code).toBe(2);
+    expect((await runHm(project, ["memory:why", "--prompt", "   "])).code).toBe(2);
+  });
+
+  test("--prompt without a lexical snapshot (Review Focus 5): a missing or unparsable lexical.v1.json is built from the database and reported as such; a stale snapshot prints the note and exits 0", async () => {
+    const { baselineId, globalId } = await seedPromptCorpus();
+    const promptArgs = ["memory:why", "--prompt", "pnpm test"];
+
+    // lexical.v1.json missing (a project that never ran snapshot:rebuild); active.v1.json is still read from the file.
+    rmSync(project.paths.snapshotLexical);
+    const missing = (await runHm(project, [...promptArgs, "--json"], clockOptions())).json<MemoryWhyPromptReport>();
+    expect(missing.snapshot).toMatchObject({ source: "file", stale: false });
+    expect(missing.lexical).toEqual({ source: "database", documents: 4 });
+    expect(missing.activated.map((item) => item.id)).toEqual([baselineId, globalId]);
+    const missingText = await runHm(project, promptArgs, clockOptions());
+    expect(missingText.code).toBe(0);
+    expect(missingText.stdout).toContain("lexical from database (4 documents)");
+
+    // lexical.v1.json unparsable.
+    writeFileSync(project.paths.snapshotLexical, "{", "utf8");
+    const corrupt = (await runHm(project, [...promptArgs, "--json"], clockOptions())).json<MemoryWhyPromptReport>();
+    expect(corrupt.lexical).toEqual({ source: "database", documents: 4 });
+    expect(corrupt.activated.map((item) => item.id)).toEqual([baselineId, globalId]);
+    expect((await runHm(project, promptArgs, clockOptions())).stdout).toContain("lexical from database (4 documents)");
+
+    // The database file changed after the snapshot was built.
+    const stat = statSync(project.paths.db);
+    const later = new Date(stat.mtimeMs + 60_000);
+    utimesSync(project.paths.db, later, later);
+    const stale = await runHm(project, promptArgs, clockOptions());
+    expect(stale.code).toBe(0);
+    expect(stale.stdout).toContain("snapshot predates the database");
+    expect((await runHm(project, [...promptArgs, "--json"], clockOptions())).json<MemoryWhyPromptReport>().snapshot).toMatchObject({ source: "file", stale: true });
+
+    // Without either snapshot file everything is built from the database (read-only); a database-built snapshot is never stale.
+    rmSync(project.paths.snapshotActive);
+    rmSync(project.paths.snapshotLexical);
+    const fromDb = (await runHm(project, [...promptArgs, "--json"], clockOptions())).json<MemoryWhyPromptReport>();
+    expect(fromDb.snapshot).toMatchObject({ source: "database", stale: false });
+    expect(fromDb.lexical).toEqual({ source: "database", documents: 4 });
+    expect(fromDb.activated.map((item) => item.id)).toEqual([baselineId, globalId]);
   });
 });

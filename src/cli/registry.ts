@@ -118,8 +118,8 @@ export const COMMANDS: readonly CommandDefinition[] = [
   {
     name: "memory:why",
     group: "memory",
-    summary: "Explain what would fire for a tool call",
-    usage: "--tool <name> --target <text> [--input <json>] [--session <key>] [--permission-mode <m>]",
+    summary: "Explain what would fire for a tool call, or what before_model injects for a prompt",
+    usage: "--tool <name> --target <text> [--input <json>] [--session <key>] [--permission-mode <m>] | --prompt <text>",
     options: memoryWhyOptions,
     run: runMemoryWhy,
   },
