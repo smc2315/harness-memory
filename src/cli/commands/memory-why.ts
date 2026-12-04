@@ -4,7 +4,8 @@
  * the hooks read and prints what would fire, what was suppressed and why (signature_mismatch, already_fired, recently_fired,
  * signature_required, scope_mismatch, type_balance_limit, budget_limit …), the policy rules and the host decision.
  * Without a snapshot file the same data is built from the database (read-only) and marked as such.
- * `hm memory:why --prompt <text> [--session <key>]` runs the hooks' own before_model activation (`activateBeforeModel`)
+ * `hm memory:why --prompt <text> [--session <key>]` (no `--target` / `--input` / `--permission-mode`: those describe a
+ * tool call and are a usage error here) runs the hooks' own before_model activation (`activateBeforeModel`)
  * over active.v1.json / lexical.v1.json / recall.v1.json with the dense leg off and prints the injected items with their
  * matched query terms, the near misses, every suppression by kind, the prompt's path tokens and content stems, and a note
  * when the snapshot predates the database; a missing or unreadable lexical.v1.json is built from the database like
@@ -201,8 +202,11 @@ async function runPromptWhy(ctx: CommandContext, promptText: string): Promise<nu
     snapshot: { source, built_at: loaded.snapshot.built_at, db_generation: loaded.snapshot.db_generation, memories: loaded.snapshot.memories.length, stale },
     lexical: { source: lexical.source, documents: lexical.lexical.documentCount },
     activated: result.items.map((item) => {
+      // activateBeforeModel builds diagnostics.activated from the same budget.included it returns as items, so a missing
+      // entry is an invariant breach: surfaced (guard → internal error) rather than labelled `lexical`.
       const diagnostic = diagnosticById.get(item.id);
-      return { id: item.id, type: item.type, authority: item.authority, summary: item.summary, source: diagnostic?.source ?? "lexical", score: item.score, lexical_raw: diagnostic?.lexical_raw ?? null, lexical_norm: diagnostic?.lexical_norm ?? null, query_terms: diagnostic?.query_terms ?? [] };
+      if (diagnostic === undefined) throw new Error(`before_model diagnostics carry no entry for activated item ${item.id}`);
+      return { id: item.id, type: item.type, authority: item.authority, summary: item.summary, source: diagnostic.source, score: item.score, lexical_raw: diagnostic.lexical_raw, lexical_norm: diagnostic.lexical_norm, query_terms: diagnostic.query_terms };
     }),
     near_misses: result.diagnostics.near_misses,
     suppressed: result.suppressed,
@@ -223,6 +227,8 @@ export async function runMemoryWhy(ctx: CommandContext): Promise<number> {
     const promptText = flagString(ctx.args, "prompt");
     if (toolName !== null && promptText !== null) throw usageError("--tool and --prompt are mutually exclusive", "explain a tool call with --tool/--target, or a prompt with --prompt");
     if (promptText !== null) {
+      const toolOnly = ["target", "input", "permission-mode"].filter((flag) => flagString(ctx.args, flag) !== null);
+      if (toolOnly.length > 0) throw usageError(`--prompt takes no ${toolOnly.map((flag) => `--${flag}`).join(", ")}`, "those flags describe a tool call: use them with --tool");
       if (promptText.trim().length === 0) throw usageError("--prompt needs text");
       return runPromptWhy(ctx, promptText);
     }

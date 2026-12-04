@@ -394,7 +394,9 @@ describe("hm memory:why", () => {
     expect(fromDb.snapshot.source).toBe("database");
     expect(fromDb.decision.activated.map((item) => item.id)).toEqual([pitfallId]);
 
-    expect((await runHm(project, ["memory:why", "--target", "npm test"])).code).toBe(2);
+    const neither = await runHm(project, ["memory:why", "--target", "npm test"]);
+    expect(neither.code).toBe(2);
+    expect(neither.stderr).toContain("--tool or --prompt is required");
     expect((await runHm(project, ["memory:why", "--tool", "Bash"])).code).toBe(2);
     expect((await runHm(project, ["memory:why", "--tool", "Bash", "--input", "not json"])).code).toBe(2);
   });
@@ -538,8 +540,34 @@ describe("hm memory:why", () => {
     expect(withPath.path_tokens).toEqual(["src/db/store.ts"]);
     expect(withPath.activated.map((item) => item.id)).toContain(scopedId);
 
-    expect((await runHm(project, ["memory:why", "--tool", "Bash", "--prompt", "pnpm test"])).code).toBe(2);
-    expect((await runHm(project, ["memory:why", "--prompt", "   "])).code).toBe(2);
+    // --session contributes the last scope ref of that session's ledger tail (deriveTailState: the last tool line's first scope ref),
+    // so the `src/db/**` row intersects through it although the prompt names no path (design §3 item 5; final review CLI-5 / T12 F4).
+    const file = ledgerFile(project.paths, "claude-code", SESSION_KEY);
+    appendLedgerLine(file, promptLine("edit the store", { turn_key: "t9", seq: 1 }));
+    appendLedgerLine(file, toolOkLine("src/db/store.ts", { seq: 2, turn_key: "t9", tool: "edit", host_tool: "Edit", shell_dialect: null, scope_refs: ["src/db/store.ts"] }));
+    writeSessionState(stateFile(project.paths, "claude-code", SESSION_KEY), { ...createSessionState("claude-code", SESSION_ID, SESSION_KEY, CLI_NOW), turn_key: "t9", turn_start_offset: 0 });
+    const withSession = (await runHm(project, ["memory:why", "--prompt", "finally blocks", "--session", SESSION_KEY, "--json"], clockOptions())).json<MemoryWhyPromptReport>();
+    expect(withSession.tail).toEqual({ session: `claude-code-${SESSION_KEY}`, last_scope_ref: "src/db/store.ts" });
+    expect(withSession.path_tokens).toEqual([]);
+    expect(withSession.activated.map((item) => item.id)).toContain(scopedId);
+    const sessionText = await runHm(project, ["memory:why", "--prompt", "finally blocks", "--session", SESSION_KEY], clockOptions());
+    expect(sessionText.code).toBe(0);
+    expect(sessionText.stdout).toContain(`; session claude-code-${SESSION_KEY}, last scope ref src/db/store.ts`);
+
+    const both = await runHm(project, ["memory:why", "--tool", "Bash", "--prompt", "pnpm test"]);
+    expect(both.code).toBe(2);
+    expect(both.stderr).toContain("--tool and --prompt are mutually exclusive");
+    const blank = await runHm(project, ["memory:why", "--prompt", "   "]);
+    expect(blank.code).toBe(2);
+    expect(blank.stderr).toContain("--prompt needs text");
+    // the tool-call flags are a usage error with --prompt (deferred T12 F3), not silently ignored
+    const ignored = await runHm(project, ["memory:why", "--prompt", "pnpm test", "--permission-mode", "bypassPermissions"]);
+    expect(ignored.code).toBe(2);
+    expect(ignored.stderr).toContain("--prompt takes no --permission-mode");
+    expect(ignored.stderr).toContain("those flags describe a tool call: use them with --tool");
+    const all = await runHm(project, ["memory:why", "--prompt", "pnpm test", "--target", "npm test", "--input", "{}", "--permission-mode", "default"]);
+    expect(all.code).toBe(2);
+    expect(all.stderr).toContain("--prompt takes no --target, --input, --permission-mode");
   });
 
   test("--prompt without a lexical snapshot (Review Focus 5): a missing or unparsable lexical.v1.json is built from the database and reported as such; a stale snapshot prints the note and exits 0", async () => {
