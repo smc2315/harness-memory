@@ -93,7 +93,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     name: "memory:list",
     group: "memory",
     summary: "List memories",
-    usage: "[--status <s>] [--type <t>] [--authority <a>] [--source <k>] [--scope <glob>] [--unconfirmed] [--contested] [--limit <n>]",
+    usage: "[--status <s>] [--type <t>] [--authority <a>] [--source <k>] [--scope <glob>] [--unconfirmed] [--contested] [--never-fired] [--signature-unsupported] [--limit <n>]",
     options: memoryListOptions,
     run: runMemoryList,
   },

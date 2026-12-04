@@ -190,6 +190,17 @@ describe("MemoryRepository", () => {
     expect(repository.list({ revalidateDueBefore: isoPlus(T0, { days: 1 }) }).map((m) => m.id)).toEqual([expiring.id]);
   });
 
+  test("neverFired keeps before_tool rows with fire_count 0", () => {
+    const unfired = repository.create(autoMemory({ status: "active", lifecycleTriggers: ["before_tool"] }));
+    const fired = repository.create(autoMemory({ status: "active", lifecycleTriggers: ["before_tool", "before_model"] }));
+    repository.recordFire(fired.id, { at: T0 });
+    repository.create(humanMemory({ status: "active", lifecycleTriggers: ["before_model"] }));
+
+    expect(repository.list({ neverFired: true }).map((m) => m.id)).toEqual([unfired.id]);
+    expect(repository.list({ neverFired: false })).toHaveLength(3);
+    expect(repository.list()).toHaveLength(3);
+  });
+
   test("updates content and recomputes identity and semantic keys", () => {
     const original = repository.create(
       humanMemory({

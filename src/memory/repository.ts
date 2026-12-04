@@ -390,6 +390,8 @@ export interface ListMemoriesInput {
   needsScope?: 0 | 1;
   contested?: 0 | 1;
   importUnconfirmed?: 0 | 1;
+  /** 0.6.0-rc.4 §6.3: rows with a `before_tool` trigger that never fired (`fire_count = 0`). */
+  neverFired?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -935,6 +937,10 @@ export class MemoryRepository {
     if (input.importUnconfirmed !== undefined) {
       where.push("import_unconfirmed = $importUnconfirmed");
       params.$importUnconfirmed = input.importUnconfirmed;
+    }
+
+    if (input.neverFired === true) {
+      where.push(`fire_count = 0 AND lifecycle_triggers LIKE '%"before_tool"%'`);
     }
 
     const limit = normalizeLimit(input.limit, "limit");

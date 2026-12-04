@@ -1,13 +1,14 @@
 /**
  * `hm memory:stats [--since <iso>]` (spec §11): counts by status / authority / type, the review load
  * (items per active day — the dogfood gate is ≤ 3), recent auto activations and fires/overrides since the
- * window start (default: the last 7 days), episodes and extraction runs in the window.
+ * window start (default: the last 7 days), episodes and extraction runs in the window, and the live before_tool
+ * rows that never fired (0.6.0-rc.4 §6.3).
  */
 
 import type { Database as SqlJsDatabase } from "sql.js";
 
 import { EXIT_CODES } from "../../core/errors";
-import type { EpisodeStatus, MemoryStatus, MemoryType, ProposalKind, RunStatus } from "../../core/vocabulary";
+import { LIVE_STATUSES, type EpisodeStatus, type MemoryStatus, type MemoryType, type ProposalKind, type RunStatus } from "../../core/vocabulary";
 import { META_KEYS, MetaRepository } from "../../db/repositories/meta";
 import { EpisodeRepository } from "../../db/repositories/episodes";
 import { ProposalRepository } from "../../db/repositories/proposals";
@@ -66,6 +67,8 @@ export interface MemoryStatsReport {
     demotions_since: number;
   };
   fires: { fired_rows: number; fires: number; overrides: number; noisy: Array<{ memory_id: string; fires: number; overrides: number; enforcement: string; summary: string }> };
+  /** 0.6.0-rc.4 §6.3: live rows (candidate / active / stale) with a before_tool trigger and fire_count 0 — what `memory:list --never-fired` lists by default. */
+  never_fired: number;
   episodes: { by_status: Record<EpisodeStatus, number>; closed_since: number };
   runs: { since_by_status: Partial<Record<RunStatus, number>>; facts_total: number; facts_accepted: number };
   probe: { result: string; at: string } | null;
@@ -94,6 +97,7 @@ export function collectMemoryStats(db: SqlJsDatabase, now: string, since: string
   let withSignature = 0;
   let withEmbedding = 0;
   let firedRows = 0;
+  let neverFired = 0;
   let fires = 0;
   let overrides = 0;
   const noisy: MemoryStatsReport["fires"]["noisy"] = [];
@@ -110,6 +114,7 @@ export function collectMemoryStats(db: SqlJsDatabase, now: string, since: string
     if (memory.triggerSignature !== null) withSignature += 1;
     if (memory.embedding !== null) withEmbedding += 1;
     if (memory.fireCount > 0) firedRows += 1;
+    if (LIVE_STATUSES.includes(memory.status) && memory.fireCount === 0 && memory.lifecycleTriggers.includes("before_tool")) neverFired += 1;
     fires += memory.fireCount;
     overrides += memory.overrideCount;
     if (memory.overrideCount > 0) noisy.push({ memory_id: memory.id, fires: memory.fireCount, overrides: memory.overrideCount, enforcement: memory.enforcement, summary: memory.summary });
@@ -187,6 +192,7 @@ export function collectMemoryStats(db: SqlJsDatabase, now: string, since: string
     },
     activations: { auto_since: autoSince, human_since: humanSince, demotions_since: demotionsSince },
     fires: { fired_rows: firedRows, fires, overrides, noisy: noisy.slice(0, 10) },
+    never_fired: neverFired,
     episodes: { by_status: episodes.countByStatus(), closed_since: closedSince },
     runs: { since_by_status: runsSince, facts_total: factsTotal, facts_accepted: factsAccepted },
     probe: probe === null ? null : { result: probe.result, at: probe.at },
@@ -212,6 +218,7 @@ export function renderMemoryStats(report: MemoryStatsReport): string[] {
   for (const activation of report.activations.auto_since.slice(0, 10)) lines.push(`  ${activation.at}  ${shortId(activation.memory_id)}  ${clip(activation.summary, 80)}`);
   lines.push(`fires: ${String(report.fires.fires)} on ${String(report.fires.fired_rows)} row(s), overrides ${String(report.fires.overrides)}`);
   for (const noisy of report.fires.noisy.slice(0, 5)) lines.push(`  noisy ${shortId(noisy.memory_id)} ${noisy.enforcement} fired ${String(noisy.fires)}× overridden ${String(noisy.overrides)}×  ${clip(noisy.summary, 70)}`);
+  lines.push(`never fired (before_tool rows): ${String(report.never_fired)}`);
   const e = report.episodes.by_status;
   lines.push(`episodes: queued ${String(e.queued)} | leased ${String(e.leased)} | extracted ${String(e.extracted)} | skipped ${String(e.skipped)} | failed ${String(e.failed)} | dead ${String(e.dead)} (closed since: ${String(report.episodes.closed_since)})`);
   const runEntries = Object.entries(report.runs.since_by_status);

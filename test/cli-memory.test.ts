@@ -17,6 +17,7 @@ import type { MemoryShowReport } from "../src/cli/commands/memory-show";
 import type { MemoryStatsReport } from "../src/cli/commands/memory-stats";
 import type { MemoryTransitionReport } from "../src/cli/commands/memory-transitions";
 import type { MemoryWhyReport } from "../src/cli/commands/memory-why";
+import { auditSignature, citedExcerpts, excerptEvidence, excerptMatchText, hasUnsupportedSignature } from "../src/cli/lib/signature-audit";
 import { TARGET_USER_VERSION } from "../src/core/paths";
 import { hasWriteOp } from "../src/db/meta";
 import { ProvenanceRepository } from "../src/db/repositories/provenance";
@@ -143,6 +144,148 @@ describe("hm memory:list / memory:show", () => {
     expect(missing.code).toBe(1);
     expect(missing.stderr).toContain("no memory with id");
     expect((await runHm(project, ["memory:show"])).code).toBe(2);
+  });
+});
+
+describe("signature audit helpers (memory:list --signature-unsupported)", () => {
+  const FAIL_EXCERPT = "e2 [tool_fail] bash(bash) class=exit_code sig=bash:exit_code:curl input: curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge error: 405 Method Not Allowed";
+  const PROMPT_EXCERPT = "e1 [prompt] correction=1 remember=0 merge the request with PUT on the merge endpoint";
+  const FIRED_EXCERPT = "e3 [fired] tool=bash decision=none enforcement=advise memories=mem-a target=curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge";
+  const EDIT_EXCERPT = "e4 [tool_ok] edit: src/config/.env.local → ok";
+  const PUT_REGEX = { tool: "bash", target: "command", pattern_kind: "regex", pattern: "-X PUT .*merge_requests/[0-9]+/merge" } as const;
+  const SCENARIOS = { tool: "bash", target: "command", pattern_kind: "substring", pattern: "scenarios" } as const;
+  const NPM_TEST = { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm test" } as const;
+  const ENV_GLOB = { tool: "edit|write", target: "path", pattern_kind: "glob", pattern: "**/.env*" } as const;
+  const noFlags = { correction: false, remember: false };
+
+  test("excerptMatchText: tool excerpts yield the command, tool and dialect; a prompt excerpt its flags and text; fired / marker / assistant excerpts are not evidence", () => {
+    expect(excerptMatchText("e5 [tool_ok] bash(bash): curl https://gitlab.example/api/v4/projects/12/merge_requests → ok")).toEqual({ kind: "tool_ok", text: "curl https://gitlab.example/api/v4/projects/12/merge_requests", tool: "bash", dialect: "bash", ...noFlags });
+    expect(excerptMatchText("e5 [tool_ok] bash(bash): curl https://gitlab.example/health → patch-web-server up")).toEqual({ kind: "tool_ok", text: "curl https://gitlab.example/health", tool: "bash", dialect: "bash", ...noFlags });
+    expect(excerptMatchText("e7 [tool_fail] bash(powershell) class=exit_code sig=bash:exit_code:curl input: curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge error: 405 Method Not Allowed")).toEqual({ kind: "tool_fail", text: "curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge", tool: "bash", dialect: "powershell", ...noFlags });
+    expect(excerptMatchText("e8 [tool_ok] bash(bash) resolves=bash:exit_code:npm input: pnpm test output_head: 12 passed")).toEqual({ kind: "tool_ok", text: "pnpm test", tool: "bash", dialect: "bash", ...noFlags });
+    expect(excerptMatchText(EDIT_EXCERPT)).toEqual({ kind: "tool_ok", text: "src/config/.env.local", tool: "edit", dialect: null, ...noFlags });
+    expect(excerptMatchText("e9 [tool_ok] mcp:gitlab/merge: {\"id\":12} → ok")).toEqual({ kind: "tool_ok", text: '{"id":12}', tool: "mcp:gitlab/merge", dialect: null, ...noFlags });
+    expect(excerptMatchText(PROMPT_EXCERPT)).toEqual({ kind: "prompt", text: "merge the request with PUT on the merge endpoint", tool: null, dialect: null, correction: true, remember: false });
+    expect(excerptMatchText("e1 [prompt] correction=0 remember=1 always run pnpm test here")).toEqual({ kind: "prompt", text: "always run pnpm test here", tool: null, dialect: null, correction: false, remember: true });
+    expect(excerptMatchText(FIRED_EXCERPT)).toBeNull();
+    expect(excerptMatchText("e6 [assistant] run pnpm test instead of npm test")).toBeNull();
+    expect(excerptMatchText("e0 [marker] session_start")).toBeNull();
+    expect(excerptMatchText("")).toBeNull();
+  });
+
+  test("excerptEvidence rebuilds V13's evidence: every tool excerpt a tool line, the first prompt excerpt the prompt leg with its flags", () => {
+    const evidence = excerptEvidence([PROMPT_EXCERPT, FAIL_EXCERPT, EDIT_EXCERPT, FIRED_EXCERPT, "e1 [prompt] correction=0 remember=0 a later prompt"]);
+    expect(evidence.toolLines).toHaveLength(2);
+    expect(evidence.toolLines[0]).toMatchObject({ kind: "tool_fail", tool: "bash", input_digest: "curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge", shell_dialect: "bash" });
+    expect(evidence.toolLines[1]).toEqual({ kind: "tool_ok", tool: "edit", input_digest: "src/config/.env.local", scope_refs: ["src/config/.env.local"], shell_dialect: null });
+    expect(evidence.promptText).toBe("merge the request with PUT on the merge endpoint");
+    expect(evidence.promptFlagged).toBe(true);
+    expect(excerptEvidence(["e1 [prompt] correction=0 remember=0 just a prompt"])).toEqual({ toolLines: [], promptText: "just a prompt", promptFlagged: false });
+    expect(excerptEvidence([FIRED_EXCERPT, "", "   "])).toEqual({ toolLines: [], promptText: null, promptFlagged: false });
+  });
+
+  test("auditSignature: unsupported when the pattern is in none of the cited lines; supported by the failing command, a path token or a flagged prompt quoting a cmd pattern; skipped rows told apart", () => {
+    expect(auditSignature(SCENARIOS, [FAIL_EXCERPT, PROMPT_EXCERPT])).toBe("unsupported");
+    expect(auditSignature(PUT_REGEX, [FAIL_EXCERPT, PROMPT_EXCERPT])).toBe("supported");
+    // the prompt leg uses the text-citation rule: a regex is never quoted
+    expect(auditSignature(PUT_REGEX, [PROMPT_EXCERPT])).toBe("unsupported");
+    // tool output is not a cited command
+    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "substring", pattern: "patch-web-server" }, ["e5 [tool_ok] bash(bash): curl https://gitlab.example/health → patch-web-server up"])).toBe("unsupported");
+    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "substring", pattern: "patch-web-server" }, ["e5 [tool_ok] bash(bash): curl https://patch-web-server.internal/health → ok"])).toBe("supported");
+    // path targets are matched over the excerpt's path tokens
+    expect(auditSignature(ENV_GLOB, [EDIT_EXCERPT])).toBe("supported");
+    expect(auditSignature(ENV_GLOB, ["e4 [tool_ok] edit: src/config/settings.ts → ok"])).toBe("unsupported");
+    // the prompt leg counts under the correction or the remember flag, never unflagged
+    expect(auditSignature(NPM_TEST, ["e1 [prompt] correction=0 remember=1 never run npm test here, use pnpm test"])).toBe("supported");
+    expect(auditSignature(NPM_TEST, ["e1 [prompt] correction=1 remember=0 never run npm test here, use pnpm test"])).toBe("supported");
+    expect(auditSignature(NPM_TEST, ["e1 [prompt] correction=0 remember=0 never run npm test here, use pnpm test"])).toBe("unsupported");
+    // a line of a tool the glob does not cover supports nothing (the hook's first check) but is still evidence; a fired line is not
+    expect(auditSignature(SCENARIOS, ["e4 [tool_ok] edit: test/scenarios/foo.ts → ok"])).toBe("unsupported");
+    expect(auditSignature(PUT_REGEX, [PROMPT_EXCERPT, FIRED_EXCERPT])).toBe("unsupported");
+    // never judged: no signature, uncompilable (V10 unspecific), negated; nothing to judge
+    expect(auditSignature(null, [FAIL_EXCERPT])).toBe("no_signature");
+    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm" }, [PROMPT_EXCERPT])).toBe("no_signature");
+    expect(auditSignature({ ...PUT_REGEX, negate: true }, [PROMPT_EXCERPT])).toBe("no_signature");
+    expect(auditSignature(PUT_REGEX, [])).toBe("no_evidence");
+    expect(auditSignature(PUT_REGEX, [FIRED_EXCERPT, "", "   "])).toBe("no_evidence");
+    expect(hasUnsupportedSignature(SCENARIOS, [FAIL_EXCERPT])).toBe(true);
+    expect(hasUnsupportedSignature(PUT_REGEX, [FAIL_EXCERPT])).toBe(false);
+    expect(hasUnsupportedSignature(PUT_REGEX, [])).toBe(false);
+  });
+
+  test("citedExcerpts keeps origin / reinforce rows only", () => {
+    expect(
+      citedExcerpts([
+        { relation: "origin", excerpt: "a" },
+        { relation: "contradict", excerpt: "b" },
+        { relation: "reinforce", excerpt: "c" },
+        { relation: "import", excerpt: "d" },
+      ])
+    ).toEqual(["a", "c"]);
+  });
+});
+
+describe("hm memory:list --never-fired / --signature-unsupported", () => {
+  test("--never-fired lists before_tool rows with fire_count 0 and excludes before_model-only and fired rows", async () => {
+    let unfiredId = "";
+    await seedProject(project, (db) => {
+      const memories = new MemoryRepository(db, { clock: () => CLI_NOW });
+      unfiredId = memories.create(autoMemory({ summary: "A before_tool pitfall that never fired", status: "active" })).id;
+      memories.create(humanMemory({ summary: "A before_model-only policy" }));
+      const fired = memories.create(autoMemory({ summary: "A before_tool pitfall that fired once", status: "active" })).id;
+      memories.recordFire(fired, { at: CLI_NOW });
+    });
+
+    const listed = (await runHm(project, ["memory:list", "--never-fired", "--json"])).json<MemoryListReport>();
+    expect(listed.filter.neverFired).toBe(true);
+    expect(listed).toMatchObject({ signature_unsupported: false, skipped_without_evidence: 0 });
+    expect(listed.memories.map((memory) => memory.id)).toEqual([unfiredId]);
+    expect((await runHm(project, ["memory:list", "--json"])).json<MemoryListReport>().total).toBe(3);
+    const text = await runHm(project, ["memory:list", "--never-fired"]);
+    expect(text.code).toBe(0);
+    expect(text.stdout).toContain("never fired");
+    expect(text.stdout).not.toContain("fired once");
+    expect(text.stdout).not.toContain("skipped");
+  });
+
+  test("--signature-unsupported lists a row whose pattern is in none of its cited excerpts, not one supported by its tool_fail excerpt, and counts rows without an evidence excerpt", async () => {
+    const FAIL_EXCERPT = "e2 [tool_fail] bash(bash) class=exit_code sig=bash:exit_code:curl input: curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge error: 405 Method Not Allowed";
+    const PROMPT_EXCERPT = "e1 [prompt] correction=1 remember=0 merge the request with PUT on the merge endpoint";
+    let unsupportedId = "";
+    let supportedId = "";
+    let manualId = "";
+    await seedProject(project, (db) => {
+      const memories = new MemoryRepository(db, { clock: () => CLI_NOW });
+      const provenance = new ProvenanceRepository(db);
+      const episode = insertEpisode(db, {}, CLI_NOW);
+      unsupportedId = memories.create(autoMemory({ summary: "Run the scenarios through the replay runner, not directly", status: "active", triggerSignature: { tool: "bash", target: "command", pattern_kind: "substring", pattern: "scenarios" } })).id;
+      supportedId = memories.create(autoMemory({ summary: "Merge requests are merged with PUT on the merge endpoint", status: "active", triggerSignature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "-X PUT .*merge_requests/[0-9]+/merge" } })).id;
+      for (const [memoryId, seq, excerpt] of [
+        [unsupportedId, 1, PROMPT_EXCERPT],
+        [unsupportedId, 2, FAIL_EXCERPT],
+        [supportedId, 1, PROMPT_EXCERPT],
+        [supportedId, 2, FAIL_EXCERPT],
+      ] as const) {
+        provenance.insert({ memoryId, episodeId: episode.id, eventSeq: seq, relation: seq === 1 ? "origin" : "reinforce", confidence: 0.8, excerpt, extractionRunId: null, createdAt: CLI_NOW });
+      }
+      // a manual row: signature, no provenance → nothing to judge
+      manualId = memories.create(humanMemory({ summary: "A manual rule with a signature and no cited lines", type: "pitfall", lifecycleTriggers: ["before_tool"], scopeGlob: "**/*", triggerSignature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm test" } })).id;
+    });
+
+    const listed = (await runHm(project, ["memory:list", "--signature-unsupported", "--json"])).json<MemoryListReport>();
+    expect(listed).toMatchObject({ signature_unsupported: true, total: 1, skipped_without_evidence: 1 });
+    expect(listed.memories.map((memory) => memory.id)).toEqual([unsupportedId]);
+    expect(listed.memories.map((memory) => memory.id)).not.toContain(supportedId);
+    expect(listed.memories.map((memory) => memory.id)).not.toContain(manualId);
+
+    const text = await runHm(project, ["memory:list", "--signature-unsupported"]);
+    expect(text.code).toBe(0);
+    expect(text.stdout).toContain("Run the scenarios");
+    expect(text.stdout).not.toContain("Merge requests");
+    expect(text.stdout.trimEnd().endsWith("skipped 1 rows without an evidence excerpt")).toBe(true);
+
+    const none = (await runHm(project, ["memory:list", "--signature-unsupported", "--status", "candidate", "--json"])).json<MemoryListReport>();
+    expect(none).toMatchObject({ total: 0, skipped_without_evidence: 0, memories: [] });
   });
 });
 
@@ -448,22 +591,25 @@ describe("hm memory:history / memory:trace / memory:stats", () => {
       memories.create(humanMemory({ summary: "Human candidate for review", status: "candidate" }));
       const noisy = memories.create(autoMemory({ summary: "Noisy auto pitfall", status: "active" }));
       memories.recordFire(noisy.id, { at: CLI_NOW, count: 4, overrideDelta: 2 });
+      memories.create(autoMemory({ summary: "An unfired before_tool pitfall", status: "active" }));
       insertEpisode(db, {}, CLI_NOW);
     });
     const stats = await runHm(project, ["memory:stats", "--since", "2026-11-01", "--json"], clockOptions());
     expect(stats.code).toBe(0);
     const report = stats.json<MemoryStatsReport>();
     expect(report.since).toBe("2026-11-01T00:00:00.000Z");
-    expect(report.memories.by_status).toMatchObject({ active: 2, candidate: 1 });
-    expect(report.memories.by_authority).toEqual({ human: 2, auto: 1 });
+    expect(report.memories.by_status).toMatchObject({ active: 3, candidate: 1 });
+    expect(report.memories.by_authority).toEqual({ human: 2, auto: 2 });
     expect(report.review.items).toBe(2);
     expect(report.review.by_group).toMatchObject({ human_candidate: 1, noisy_auto: 1 });
     expect(report.fires).toMatchObject({ fires: 4, overrides: 2 });
+    expect(report.never_fired).toBe(1);
     expect(report.fires.noisy).toHaveLength(1);
     expect(report.episodes.by_status.queued).toBe(1);
     const text = await runHm(project, ["memory:stats"], clockOptions());
     expect(text.code).toBe(0);
     expect(text.stdout).toContain("review load");
+    expect(text.stdout).toContain("never fired (before_tool rows): 1");
     expect((await runHm(project, ["memory:stats", "--since", "yesterday"])).code).toBe(2);
   });
 });
