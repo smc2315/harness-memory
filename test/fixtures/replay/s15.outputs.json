@@ -1,0 +1,40 @@
+{
+  "A/p1": {
+    "episode_summary": "A PUT to the merge endpoint of project 294 returned 405; queueing the merge request on the merge train with POST worked.",
+    "nothing_to_learn": false,
+    "facts": [
+      {
+        "action": "create",
+        "target_memory_id": null,
+        "type": "pitfall",
+        "summary": "Queue merges on project 294 through the merge train API; a direct PUT to the merge endpoint returns 405.",
+        "details": "PUT /projects/294/merge_requests/<iid>/merge fails with 405 because the project runs merge trains; POST /projects/294/merge_trains/merge_requests/<iid> queues the merge.",
+        "scope_glob": "**/*",
+        "relevant_tools": ["bash"],
+        "trigger_signature": { "tool": "bash", "target": "command", "pattern_kind": "regex", "pattern": "-X PUT .*merge_requests/[0-9]+/merge", "side_effect": "write" },
+        "lifecycle_triggers": ["before_tool"],
+        "confidence": 0.85,
+        "evidence_refs": ["e15102", "e15103"],
+        "knowledge_kind": "failure_resolution",
+        "rationale": "The failing PUT and the POST that fixed it.",
+        "aliases": ["merge train", "merge request"]
+      },
+      {
+        "action": "create",
+        "target_memory_id": null,
+        "type": "pitfall",
+        "summary": "patch-web-server merges go through the merge train API, never a direct PUT to the merge endpoint.",
+        "details": "The service name occurs in the lesson text only, in no tool line.",
+        "scope_glob": "**/*",
+        "relevant_tools": ["bash"],
+        "trigger_signature": { "tool": "bash", "target": "command", "pattern_kind": "substring", "pattern": "patch-web-server" },
+        "lifecycle_triggers": ["before_tool"],
+        "confidence": 0.8,
+        "evidence_refs": ["e15102", "e15104"],
+        "knowledge_kind": "failure_resolution",
+        "rationale": "Taken from the lesson text.",
+        "aliases": []
+      }
+    ]
+  }
+}
