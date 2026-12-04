@@ -1,4 +1,4 @@
-/** The thirteen replay scenarios (spec §13.1–13.2 s01–s12, plus s13 for A′ remember-as-human), in order. */
+/** The fourteen replay scenarios (spec §13.1–13.2 s01–s12, s13 for A′ remember-as-human, s14 for 0.6.0-rc.4 §4.1 transient retries), in order. */
 
 import type { ReplayScenario } from "../scenario";
 import { s01 } from "./s01-correction";
@@ -14,8 +14,9 @@ import { s10 } from "./s10-proposals";
 import { s11 } from "./s11-reinforce";
 import { s12 } from "./s12-budget";
 import { s13 } from "./s13-remember";
+import { s14 } from "./s14-transient-retry";
 
-export const REPLAY_SCENARIOS: readonly ReplayScenario[] = [s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13];
+export const REPLAY_SCENARIOS: readonly ReplayScenario[] = [s01, s02, s03, s04, s05, s06, s07, s08, s09, s10, s11, s12, s13, s14];
 
 export function findScenario(id: string): ReplayScenario | null {
   return REPLAY_SCENARIOS.find((scenario) => scenario.id === id) ?? null;

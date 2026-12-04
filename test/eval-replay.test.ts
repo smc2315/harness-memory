@@ -35,8 +35,8 @@ describe("preflight: hooks ↔ prompt ↔ schema contracts", () => {
 });
 
 describe("replay fixtures", () => {
-  test("thirteen scenarios, each with a ledger fixture; recorded outputs parse and cite fixture seqs", () => {
-    expect(REPLAY_SCENARIOS.map((scenario) => scenario.id)).toEqual(["s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09", "s10", "s11", "s12", "s13"]);
+  test("fourteen scenarios, each with a ledger fixture; recorded outputs parse and cite fixture seqs", () => {
+    expect(REPLAY_SCENARIOS.map((scenario) => scenario.id)).toEqual(["s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09", "s10", "s11", "s12", "s13", "s14"]);
     const ledgers = readdirSync(FIXTURES).filter((name) => name.endsWith(".jsonl"));
     for (const id of REPLAY_SCENARIOS.map((scenario) => scenario.id)) {
       expect(ledgers.some((name) => name.startsWith(`${id}-`)), `ledger fixture for ${id}`).toBe(true);
@@ -136,7 +136,7 @@ describe("replay fixtures", () => {
     expect(selectScenarios(["s0"]).map((scenario) => scenario.id)).toEqual(["s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09"]);
     expect(selectScenarios(["budget"]).map((scenario) => scenario.id)).toEqual(["s12"]);
     expect(selectScenarios(["remember"]).map((scenario) => scenario.id)).toEqual(["s13"]);
-    expect(selectScenarios([]).length).toBe(13);
+    expect(selectScenarios([]).length).toBe(14);
   });
 });
 
