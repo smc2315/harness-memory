@@ -521,7 +521,7 @@ describe("hm memory:why", () => {
     expect(gated.content_stems).toEqual(["pnpm", "test"]);
     expect(gated.activated.map((item) => item.id)).toEqual([baselineId, globalId]);
     expect(gated.suppressed_by_kind).toContainEqual({ kind: "low_coverage", count: 1, ids: [prefixOnlyId] });
-    expect(gated.suppressed.find((entry) => entry.id === prefixOnlyId)?.reason).toBe("matched 1 of 2 query terms");
+    expect(gated.suppressed.find((entry) => entry.id === prefixOnlyId)?.reason).toBe("no exact term match among 1 prefix hit(s) of 2 query terms (1–2-stem prompt)");
     expect(gated.near_misses).toEqual([{ id: prefixOnlyId, kind: "low_coverage", lexical_norm: expect.any(Number), query_terms: ["test"] }]);
 
     const text = await runHm(project, ["memory:why", "--prompt", "pnpm test"], clockOptions());

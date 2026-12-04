@@ -121,16 +121,26 @@ export const LEXICAL_STOP_WORDS: ReadonlySet<string> = new Set([
   // Korean function words and request fillers (design §3.1) + the stem of 하지만
   "그", "이", "저", "것", "수", "등", "및", "또는", "그리고", "하지만", "하지", "좀", "다시", "지금", "뭐", "어떻게", "왜", "언제", "어디",
   "해줘", "해주세요", "주세요", "있다", "없다", "하다", "되다",
+  // The common inflected forms of the one-syllable function words (§3.1 amended, final review HOOK-5): the particle
+  // stripper never reduces them (the stem would be one syllable), so they are listed as they occur.
+  "것을", "것이", "것은", "것도", "것과", "것에", "것만", "수가", "수는", "수도", "수를", "등을", "등의", "등은", "등이", "등과", "등에",
+  "저는", "저도", "저의", "저를", "저희", "제가", "제", "이는", "이가", "이를", "이도", "그는", "그가", "그를", "그도", "그의",
 ]);
 /** Prefix expansion only for Latin terms this long (`do → docs`, `pub → publish` must not count as hits). */
 export const LEXICAL_PREFIX_MIN_CHARS = 4;
 /** Prefix expansion only for Hangul terms this long in syllables (`어린 → 어린왕자`, `고양 → 고양시` must not). */
 export const LEXICAL_PREFIX_MIN_HANGUL = 3;
 
-/** Query-side `processTerm`: lower-cases (as MiniSearch's default does), drops stop words and Latin terms under 2 chars; Hangul of any length stays. */
+/**
+ * Query-side `processTerm`: lower-cases (as MiniSearch's default does), drops stop words and Latin terms under 2 chars;
+ * Hangul of any length stays. The stop set is tested against the term and its particle-stripped stem alike (§3.1): the
+ * tokenizer emits stem + original for an inflected Hangul word, so `지금은` must go with `지금` or the original form would
+ * survive as a live query term while `lexicalQueryTerms` drops it (final review HOOK-1). A content word loses nothing —
+ * its stem is emitted as its own term.
+ */
 export function lexicalProcessQueryTerm(term: string): string | null {
   const lowered = term.toLowerCase();
-  if (LEXICAL_STOP_WORDS.has(lowered)) return null;
+  if (LEXICAL_STOP_WORDS.has(lowered) || LEXICAL_STOP_WORDS.has(stripHangulParticles(lowered))) return null;
   if (!HANGUL_TOKEN.test(lowered) && lowered.length < 2) return null;
   return lowered;
 }
@@ -140,10 +150,13 @@ export function lexicalPrefix(term: string): boolean {
   return HANGUL_TOKEN.test(term) ? term.length >= LEXICAL_PREFIX_MIN_HANGUL : term.length >= LEXICAL_PREFIX_MIN_CHARS;
 }
 
-/** Distinct content stems of a prompt, in first-seen order: every token folds onto its particle-stripped stem, then `lexicalProcessQueryTerm`. */
+/**
+ * Distinct content stems of a prompt, in first-seen order: every token folds onto its particle-stripped stem (one pass,
+ * exactly the first term `snapshotTokenize` emits per token, i.e. what the searcher queries), then `lexicalProcessQueryTerm`.
+ */
 export function lexicalQueryTerms(prompt: string): string[] {
   const stems = new Set<string>();
-  for (const token of snapshotTokenize(prompt)) {
+  for (const token of codeAwareTokenize(prompt)) {
     const stem = lexicalProcessQueryTerm(stripHangulParticles(token));
     if (stem !== null) stems.add(stem);
   }

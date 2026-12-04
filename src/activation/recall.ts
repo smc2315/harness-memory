@@ -15,7 +15,7 @@ import type { Options } from "minisearch";
 import type { HarnessPaths } from "../core/paths";
 import { RECALL_SNAPSHOT_SCHEMA, type RecallEpisode, type RecallSnapshot } from "../core/snapshot-types";
 import { INJECTION_PREFIX, stripControlCharacters } from "./injection";
-import { LEXICAL_STOP_WORDS, LEXICAL_TOKENIZER_ID, normalizeLexicalScore, snapshotTokenize } from "./lexical-snapshot";
+import { LEXICAL_STOP_WORDS, LEXICAL_TOKENIZER_ID, normalizeLexicalScore, snapshotTokenize, stripHangulParticles } from "./lexical-snapshot";
 
 export const RECALL_INDEX_FIELDS = ["summary", "scope_refs"] as const;
 export const RECALL_LABEL = "RECALL";
@@ -42,9 +42,13 @@ export const RECALL_STOP_WORDS: ReadonlySet<string> = new Set([...LEXICAL_STOP_W
 /** Prefix matching only for terms this long: `do → docs`, `we → weekly` must not count as hits. */
 export const RECALL_PREFIX_MIN_CHARS = 4;
 
-/** Drops stop words and single characters at index and query time (the tokenizer itself is the shared snapshot one). */
+/**
+ * Drops stop words and single characters at index and query time (the tokenizer itself is the shared snapshot one). The
+ * stop set is tested against the particle-stripped stem as well, the same hygiene as `lexicalProcessQueryTerm` (§3.1):
+ * `지금은` goes with `지금`.
+ */
 export function recallProcessTerm(term: string): string | null {
-  if (term.length < 2 || RECALL_STOP_WORDS.has(term)) return null;
+  if (term.length < 2 || RECALL_STOP_WORDS.has(term) || RECALL_STOP_WORDS.has(stripHangulParticles(term))) return null;
   return term;
 }
 

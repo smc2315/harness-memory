@@ -439,7 +439,7 @@ describe("activateBeforeModel", () => {
     const { base } = await gateFixture();
     const two = await activateBeforeModel({ ...base, prompt: "vitest suite", config: DEFAULT_CONFIG });
     expect(two.items.map((item) => item.id)).toEqual(["release", "notes"]);
-    expect(two.suppressed).toContainEqual({ id: "nightly", kind: "low_coverage", reason: "matched 1 of 2 query terms" });
+    expect(two.suppressed).toContainEqual({ id: "nightly", kind: "low_coverage", reason: "no exact term match among 1 prefix hit(s) of 2 query terms (1–2-stem prompt)" });
     expect(two.suppressed.find((entry) => entry.id === "alias-only")?.kind).toBe("retrieval_miss");
 
     const one = await activateBeforeModel({ ...base, prompt: "release", config: DEFAULT_CONFIG });
@@ -450,17 +450,34 @@ describe("activateBeforeModel", () => {
   });
 
   test("coverage gate (Review Focus 1): a prompt with no content stems injects baseline rows only — every scoped row is a retrieval_miss, no low_coverage, no exception", async () => {
-    const { base } = await gateFixture([baseline, globalRow]);
-    // `해줘` is a Korean request filler, `a` a 1-char Latin term, the English prompts are function words only (LEXICAL_STOP_WORDS, Task 10).
-    for (const prompt of ["해줘", "a", "do we have it", "what is this"]) {
+    // A Korean-summary row that contains the inflected function words `지금은` / `저는` verbatim (final review HOOK-1 / HOOK-5).
+    const koNow = fixtureMemory({ id: "ko-now", type: "workflow", lifecycle_triggers: ["before_model"], summary: "저는 지금은 테스트 환경만 쓴다", details: "" });
+    const { base } = await gateFixture([baseline, globalRow, koNow]);
+    // `해줘` is a Korean request filler, `a` a 1-char Latin term, the English prompts are function words only (LEXICAL_STOP_WORDS, Task 10);
+    // `지금은` / `저는` / `다시는` / `지금도` are inflected stop words — the query side tests the stop set against the particle-stripped stem too.
+    for (const prompt of ["해줘", "a", "do we have it", "what is this", "지금은 해줘", "저는 지금은 뭐 해줘", "다시는 지금도"]) {
       expect(lexicalQueryTerms(prompt), prompt).toEqual([]);
       const result = await activateBeforeModel({ ...base, prompt, config: DEFAULT_CONFIG });
       expect(result.items.map((item) => item.id), prompt).toEqual(["baseline"]);
       expect(result.lexicalUsed, prompt).toBe(true);
-      expect(result.suppressed.filter((entry) => entry.kind === "retrieval_miss").map((entry) => entry.id).sort(), prompt).toEqual(["alias-only", "global", "nightly", "notes", "release"]);
+      expect(result.suppressed.filter((entry) => entry.kind === "retrieval_miss").map((entry) => entry.id).sort(), prompt).toEqual(["alias-only", "global", "ko-now", "nightly", "notes", "release"]);
       expect(result.suppressed.filter((entry) => entry.kind === "low_coverage"), prompt).toEqual([]);
       expect(result.diagnostics.near_misses, prompt).toEqual([]);
     }
+    // In the ≥ 3-stem regime the stop-word stem `지금` no longer counts as a matched stem: `테스트` alone is one of three.
+    const three = await activateBeforeModel({ ...base, prompt: "지금은 테스트 스크립트 돌려", config: DEFAULT_CONFIG });
+    expect(lexicalQueryTerms("지금은 테스트 스크립트 돌려")).toEqual(["테스트", "스크립트", "돌려"]);
+    expect(three.items.map((item) => item.id)).toEqual(["baseline"]);
+    expect(three.suppressed.find((entry) => entry.id === "ko-now")).toEqual({ id: "ko-now", kind: "low_coverage", reason: "matched 1 of 3 query terms" });
+  });
+
+  test("coverage gate (final review HOOK-4): a raised min_term_matches is capped at the prompt's own stem count, so a 3-stem prompt can still inject a row matching all three", async () => {
+    const { base } = await gateFixture();
+    const strict = { before_model: { ...DEFAULT_CONFIG.before_model, min_term_matches: 5 } };
+    const result = await activateBeforeModel({ ...base, prompt: "release vitest suite", config: strict });
+    expect(lexicalQueryTerms("release vitest suite")).toEqual(["release", "vitest", "suite"]);
+    expect(result.items.map((item) => item.id)).toEqual(["release", "alias-only"]);
+    expect(result.suppressed).toContainEqual({ id: "notes", kind: "low_coverage", reason: "matched 1 of 3 query terms" });
   });
 
   test("diagnostics: activated carries source, scores and matched stems; near_misses lists the gated lexical rows by normalized score", async () => {
@@ -730,6 +747,12 @@ describe("lexical query hygiene (rc.4 §3.1–3.2)", () => {
   test("lexicalProcessQueryTerm drops stop words in both scripts (stem and original form) and 1-char Latin terms; Hangul of any length stays", () => {
     for (const word of ["the", "do", "a", "we", "about", "again", "please"]) expect(lexicalProcessQueryTerm(word), word).toBeNull();
     for (const word of ["그", "이", "것", "또는", "그리고", "하지만", "하지", "다시", "어떻게", "해줘", "해주세요", "주세요", "있다", "되다"]) expect(lexicalProcessQueryTerm(word), word).toBeNull();
+    // final review HOOK-1: an inflected stop word is judged on its particle-stripped stem too (snapshotTokenize emits stem + original, so the original must go as well)
+    for (const word of ["지금은", "지금도", "다시는", "그리고는"]) expect(lexicalProcessQueryTerm(word), word).toBeNull();
+    for (const word of ["지금은", "지금도", "다시는"]) expect(recallProcessTerm(word), word).toBeNull();
+    // HOOK-5: the one-syllable function words cannot be stripped (the stem would be one syllable), so their common inflected forms are listed
+    for (const word of ["것을", "것이", "것은", "것도", "수가", "수는", "등을", "등의", "등은", "저는", "이는", "그는", "제가", "저희"]) expect(lexicalProcessQueryTerm(word), word).toBeNull();
+    expect(lexicalProcessQueryTerm("테스트를")).toBe("테스트를");
     expect(lexicalProcessQueryTerm("x")).toBeNull();
     expect(lexicalProcessQueryTerm("앱")).toBe("앱");
     expect(lexicalProcessQueryTerm("집")).toBe("집");
@@ -767,6 +790,10 @@ describe("lexical query hygiene (rc.4 §3.1–3.2)", () => {
     expect(lexicalQueryTerms("하지만 테스트를 다시 돌려 주세요")).toEqual(["테스트", "돌려"]);
     expect(lexicalQueryTerms("스크립트 스크립트를")).toEqual(["스크립트"]);
     expect(lexicalQueryTerms("what is the best way to do this in the repo")).toEqual(["best", "way", "repo"]);
+    // deferred T10 F1: one strip per raw token — exactly the first term snapshotTokenize emits, so 고양이에게는 folds onto 고양이, never 고양
+    expect(lexicalQueryTerms("고양이에게는")).toEqual(["고양이"]);
+    // HOOK-5: `등을` is a listed inflected function word; `확인해줘` itself shows the `-해줘` suffix is stopped only as a standalone token
+    expect(lexicalQueryTerms("등을 확인해줘")).toEqual(["확인해줘"]);
   });
 
   test("both option sets query with the shared processTerm and prefix predicate; the index side and the tokenizer stamp are unchanged", () => {
@@ -792,7 +819,7 @@ describe("lexical query hygiene (rc.4 §3.1–3.2)", () => {
       fixtureMemory({ id: "npm-env", summary: "npm reads the env file before every script", details: "" }),
       fixtureMemory({ id: "ko-prince", summary: "어린왕자 프로젝트의 문서는 영어로 유지한다", details: "", aliases: ["어린왕자"] }),
       fixtureMemory({ id: "ko-goyang", summary: "고양시 지사 서버는 별도 VPN을 쓴다", details: "" }),
-      fixtureMemory({ id: "ko-menu", summary: "메뉴 변경은 디자인 리뷰를 거친다", details: "" }),
+      fixtureMemory({ id: "ko-menu", summary: "메뉴 변경은 디자인 리뷰를 거친다", details: "지금은 메뉴 변경을 받지 않는다" }),
     ];
     fixture = createHarnessFixture({ memories: rows });
     const searcher = (await readLexicalSnapshot(fixture.paths))!;
@@ -813,5 +840,8 @@ describe("lexical query hygiene (rc.4 §3.1–3.2)", () => {
     // 고양이 → stem 고양 no longer expands to 고양시
     expect(ids("고양이 아이콘 바꿔줘")).toEqual([]);
     expect(ids("어린왕자 문서")).toEqual(["ko-prince"]);
+    // HOOK-1: an inflected stop word in the query (`지금은`) hits nothing, even a row that contains it verbatim
+    expect(ids("지금은 해줘")).toEqual([]);
+    expect(ids("지금은 메뉴 바꿔줘")).toEqual(["ko-menu"]);
   });
 });

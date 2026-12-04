@@ -285,7 +285,12 @@ has the first two and is the model.
    `tools`, `import`, …) stays recall-only, since "why did the import fail?" names content for the memory index. Korean
    function words and request fillers join the shared set (`그`, `이`, `저`, `것`, `수`, `등`, `및`, `또는`, `그리고`,
    `하지만`, `좀`, `다시`, `지금`, `뭐`, `어떻게`, `왜`, `언제`, `어디`, `해줘`, `해주세요`, `주세요`, `있다`, `없다`, `하다`,
-   `되다`); the set is tested against stems and original forms alike. Particle stripping is unchanged.
+   `되다`); the set is tested against stems and original forms alike (amended at implementation, final review: the
+   query-side `processTerm` tests the set against the term's particle-stripped stem as well, so `지금은` / `다시는` / `지금도`
+   go with `지금` / `다시` on both sides of the coverage gate; and the common inflected forms of the one-syllable function
+   words, which the stripper never reduces, are listed as they occur — `것을 것이 것은 것도 것과 것에 것만`, `수가 수는 수도
+   수를`, `등을 등의 등은 등이 등과 등에`, `저는 저도 저의 저를 저희 제가 제`, `이는 이가 이를 이도`, `그는 그가 그를 그도 그의`).
+   Particle stripping is unchanged.
 2. **Prefix floors.** `prefix` becomes a predicate: Latin terms expand only at ≥ 4 characters
    (`LEXICAL_PREFIX_MIN_CHARS`), Hangul terms only at ≥ 3 syllables (`LEXICAL_PREFIX_MIN_HANGUL`). Exact matches still
    count at any length, so `git`, `npm`, `env`, `메뉴`, `서버` keep matching; `do → docs`, `pub → publish`, `어린 →
@@ -297,7 +302,9 @@ has the first two and is the model.
    disables the gate):
    - a prompt of ≥ 3 content stems keeps a hit only if ≥ 2 distinct query stems matched or any matched term hit the
      `aliases` field (an alias is a deliberate recall hook; the Korean-alias fixture `test/hook-core.test.ts:573-588`
-     depends on it);
+     depends on it); in the k ≥ 3 regime the gate requires min(`min_term_matches`, k) matched stems, so a raised
+     setting means "at least N of the prompt's terms" and never more terms than the prompt has (amended at
+     implementation);
    - a prompt of 1–2 content stems keeps a hit only if the single match is exact (the query term itself is an index
      term of the row, not a prefix expansion) or an alias hit; for k = 2 a row whose one term matches exactly and the
      other by prefix is kept (one exact match suffices; amended at implementation).

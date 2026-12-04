@@ -112,16 +112,25 @@ function matchedStems(hit: LexicalHit): string[] {
 
 /**
  * Coverage gate (rc.4 §3.3). `min` 0 disables it. An alias hit always passes (an alias is a deliberate recall hook).
- * ≥ 3 content stems: at least `min` distinct matched stems. 1–2 content stems: some matched query term must be an
- * exact index term of the row (a key of `match`), not a prefix expansion. Never called with `contentStemCount` 0:
- * such a prompt has no query terms left, so the searcher returns no hit; the helper only compares `contentStemCount`
- * and never divides by or indexes into the stem list.
+ * ≥ 3 content stems: at least `min(min, contentStemCount)` distinct matched stems — a raised `min_term_matches` means
+ * "at least N of the prompt's terms", never more terms than the prompt has (final review HOOK-4). 1–2 content stems:
+ * some matched query term must be an exact index term of the row (a key of `match`), not a prefix expansion. Never
+ * called with `contentStemCount` 0: such a prompt has no query terms left (`lexicalProcessQueryTerm` drops a stop
+ * word in its stem and its inflected form alike), so the searcher returns no hit; the helper only compares
+ * `contentStemCount` and never divides by or indexes into the stem list.
  */
 function coversPrompt(hit: LexicalHit, stems: readonly string[], contentStemCount: number, min: number): boolean {
   if (min <= 0) return true;
   if (Object.values(hit.match).some((fields) => fields.includes("aliases"))) return true;
-  if (contentStemCount >= 3) return stems.length >= min;
+  if (contentStemCount >= 3) return stems.length >= Math.min(min, contentStemCount);
   return hit.queryTerms.some((term) => Object.prototype.hasOwnProperty.call(hit.match, term));
+}
+
+/** The `low_coverage` reason, regime-specific: what was counted in the ≥ 3-stem regime, what was missing in the 1–2-stem one. */
+function lowCoverageReason(matchedStems: number, contentStemCount: number): string {
+  return contentStemCount >= 3
+    ? `matched ${String(matchedStems)} of ${String(contentStemCount)} query terms`
+    : `no exact term match among ${String(matchedStems)} prefix hit(s) of ${String(contentStemCount)} query terms (1–2-stem prompt)`;
 }
 
 /** The fused `hybrid` source reads `both` in the diagnostics; the other sources keep their names. */
@@ -142,7 +151,6 @@ export async function activateBeforeModel(params: BeforeModelParams): Promise<Be
 
   const pathTokens = extractScopeRefs(prompt);
   if (params.lastScopeRef !== null && params.lastScopeRef.length > 0) pathTokens.push(params.lastScopeRef);
-  const contentStems = lexicalQueryTerms(prompt);
   const minTerms = config.before_model.min_term_matches;
 
   for (const memory of loaded.snapshot.memories) {
@@ -189,6 +197,9 @@ export async function activateBeforeModel(params: BeforeModelParams): Promise<Be
     const lexicalList: FusionCandidate[] = [];
     if (lexical !== null) {
       lexicalUsed = true;
+      // The prompt's content stems are read by the coverage gate only, so a long paste pays the tokenizer here and not
+      // when the lexical file is missing or nothing is in scope (final review HOOK-3).
+      const contentStems = lexicalQueryTerms(prompt);
       for (const hit of lexical.search(prompt, Math.max(RETRIEVAL_WIDTH, scoped.length))) {
         if (!scopedIds.has(hit.id)) continue;
         const normalized = normalizeLexicalScore(hit.score);
@@ -196,7 +207,7 @@ export async function activateBeforeModel(params: BeforeModelParams): Promise<Be
         lexicalSeen.set(hit.id, { raw: hit.score, norm: normalized, queryTerms: stems });
         if (normalized < config.before_model.min_score) continue;
         if (!coversPrompt(hit, stems, contentStems.length, minTerms)) {
-          lowCoverage.set(hit.id, `matched ${String(stems.length)} of ${String(contentStems.length)} query terms`);
+          lowCoverage.set(hit.id, lowCoverageReason(stems.length, contentStems.length));
           continue;
         }
         lexicalById.set(hit.id, normalized);

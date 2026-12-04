@@ -176,6 +176,7 @@ function evaluateCandidate(params: DecideBeforeToolParams, memory: SnapshotMemor
     const last = tailState.recentFires.get(memory.id);
     if (last !== undefined) {
       const lastMs = Date.parse(last);
+      // a future-stamped fire (backwards clock jump) cools until the clock passes last + window — over-suppressing an auto advisory is the safe direction
       if (Number.isFinite(lastMs) && nowMs - lastMs < repeatHours * HOUR_MS) {
         return suppress("recently_fired", `fired at ${last}; repeats after ${String(repeatHours)} h`);
       }
