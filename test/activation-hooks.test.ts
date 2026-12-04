@@ -47,6 +47,7 @@ import {
   FIXTURE_NOW,
   fixtureMemory,
   fixtureRule,
+  generateMemories,
   type HarnessFixture,
 } from "./helpers/snapshot-fixture";
 
@@ -398,6 +399,131 @@ describe("activateBeforeModel", () => {
     expect(none.text!.split("\n")).toHaveLength(2);
     const empty = await activateBeforeModel({ loaded, lexical, prompt: "", lastScopeRef: null, host: "claude-code", config: DEFAULT_CONFIG, now: FIXTURE_NOW, recall: index, sessionKey: "key-me" });
     expect(empty.recall).toEqual([]);
+  });
+
+  const gateRows = () => ({
+    release: fixtureMemory({ id: "release", type: "workflow", lifecycle_triggers: ["before_model"], summary: "Run the full vitest suite before every release", details: "" }),
+    notes: fixtureMemory({ id: "notes", type: "workflow", lifecycle_triggers: ["before_model"], summary: "Vitest config lives in vitest.config.ts", details: "" }),
+    aliasOnly: fixtureMemory({ id: "alias-only", type: "workflow", lifecycle_triggers: ["before_model"], summary: "Deploy with the blue-green script", details: "", aliases: ["release"] }),
+    nightly: fixtureMemory({ id: "nightly", type: "workflow", lifecycle_triggers: ["before_model"], summary: "Suites run nightly", details: "" }),
+  });
+  /** The gate rows (plus `extra`) in a fresh fixture; `base` carries every `activateBeforeModel` argument but the prompt and config. */
+  async function gateFixture(extra: SnapshotMemory[] = []) {
+    const rows = gateRows();
+    fixture = createHarnessFixture({ memories: [...extra, ...Object.values(rows)] });
+    const loaded = readActiveSnapshot(fixture.paths, { spawnWorker: null })!;
+    const lexical = await readLexicalSnapshot(fixture.paths);
+    return { rows, base: { loaded, lexical, lastScopeRef: null, host: "claude-code" as const, now: FIXTURE_NOW } };
+  }
+  const GATED_PROMPT = "when is the next release of the vitest suite"; // content stems: next, release, vitest, suite
+  const OPEN_GATE = { before_model: { ...DEFAULT_CONFIG.before_model, min_term_matches: 0 } };
+
+  test("coverage gate (rc.4 §3.3): a ≥ 3-stem prompt needs two distinct matched stems or an alias hit; min_term_matches 0 restores today's behaviour; dense-only hits are not gated", async () => {
+    const { base } = await gateFixture();
+    const gated = await activateBeforeModel({ ...base, prompt: GATED_PROMPT, config: DEFAULT_CONFIG });
+    expect(gated.items.map((item) => item.id)).toEqual(["release", "alias-only"]);
+    expect(gated.suppressed).toContainEqual({ id: "notes", kind: "low_coverage", reason: "matched 1 of 4 query terms" });
+    expect(gated.suppressed).toContainEqual({ id: "nightly", kind: "low_coverage", reason: "matched 1 of 4 query terms" });
+
+    const open = await activateBeforeModel({ ...base, prompt: GATED_PROMPT, config: OPEN_GATE });
+    expect(open.items.map((item) => item.id)).toEqual(["release", "notes", "alias-only", "nightly"]);
+    expect(open.suppressed.filter((entry) => entry.kind === "low_coverage")).toEqual([]);
+
+    const dense = { topk: async () => ({ ids: ["notes"], scores: [0.9] }) };
+    const rescued = await activateBeforeModel({ ...base, prompt: GATED_PROMPT, dense, config: DEFAULT_CONFIG });
+    expect(rescued.items.find((item) => item.id === "notes")?.source).toBe("dense");
+    expect(rescued.suppressed.find((entry) => entry.id === "notes")).toBeUndefined();
+  });
+
+  test("coverage gate: a 1–2-stem prompt keeps an exact single match and drops a prefix-only one", async () => {
+    const { base } = await gateFixture();
+    const two = await activateBeforeModel({ ...base, prompt: "vitest suite", config: DEFAULT_CONFIG });
+    expect(two.items.map((item) => item.id)).toEqual(["release", "notes"]);
+    expect(two.suppressed).toContainEqual({ id: "nightly", kind: "low_coverage", reason: "matched 1 of 2 query terms" });
+    expect(two.suppressed.find((entry) => entry.id === "alias-only")?.kind).toBe("retrieval_miss");
+
+    const one = await activateBeforeModel({ ...base, prompt: "release", config: DEFAULT_CONFIG });
+    expect(one.items.map((item) => item.id).sort()).toEqual(["alias-only", "release"]);
+
+    const open = await activateBeforeModel({ ...base, prompt: "vitest suite", config: OPEN_GATE });
+    expect(open.items.map((item) => item.id)).toEqual(["release", "notes", "nightly"]);
+  });
+
+  test("coverage gate (Review Focus 1): a prompt with no content stems injects baseline rows only — every scoped row is a retrieval_miss, no low_coverage, no exception", async () => {
+    const { base } = await gateFixture([baseline, globalRow]);
+    // `해줘` is a Korean request filler, `a` a 1-char Latin term, the English prompts are function words only (LEXICAL_STOP_WORDS, Task 10).
+    for (const prompt of ["해줘", "a", "do we have it", "what is this"]) {
+      expect(lexicalQueryTerms(prompt), prompt).toEqual([]);
+      const result = await activateBeforeModel({ ...base, prompt, config: DEFAULT_CONFIG });
+      expect(result.items.map((item) => item.id), prompt).toEqual(["baseline"]);
+      expect(result.lexicalUsed, prompt).toBe(true);
+      expect(result.suppressed.filter((entry) => entry.kind === "retrieval_miss").map((entry) => entry.id).sort(), prompt).toEqual(["alias-only", "global", "nightly", "notes", "release"]);
+      expect(result.suppressed.filter((entry) => entry.kind === "low_coverage"), prompt).toEqual([]);
+      expect(result.diagnostics.near_misses, prompt).toEqual([]);
+    }
+  });
+
+  test("diagnostics: activated carries source, scores and matched stems; near_misses lists the gated lexical rows by normalized score", async () => {
+    const { rows, base } = await gateFixture();
+    const gated = await activateBeforeModel({ ...base, prompt: GATED_PROMPT, config: DEFAULT_CONFIG });
+    expect(gated.diagnostics.activated.map((entry) => [entry.id, entry.source, [...entry.query_terms].sort()])).toEqual([
+      ["release", "lexical", ["release", "suite", "vitest"]],
+      ["alias-only", "lexical", ["release"]],
+    ]);
+    expect(gated.diagnostics.near_misses.map((miss) => [miss.id, miss.kind, miss.query_terms])).toEqual([
+      ["notes", "low_coverage", ["vitest"]],
+      ["nightly", "low_coverage", ["suite"]],
+    ]);
+
+    const two = await activateBeforeModel({ ...base, prompt: "vitest suite", config: DEFAULT_CONFIG });
+    expect(two.diagnostics.near_misses).toEqual([{ id: "nightly", kind: "low_coverage", lexical_norm: expect.any(Number), query_terms: ["suite"] }]);
+    const first = two.diagnostics.activated[0]!;
+    expect([first.id, first.source, [...first.query_terms].sort()]).toEqual(["release", "lexical", ["suite", "vitest"]]);
+    expect(first.lexical_norm).toBeGreaterThanOrEqual(DEFAULT_CONFIG.before_model.min_score);
+    expect(first.lexical_raw).toBeGreaterThan(first.lexical_norm!);
+    expect(first.score).toBeCloseTo(snapshotMemoryScore(rows.release, Date.parse(FIXTURE_NOW)) * 0.4 + first.lexical_norm! * 0.6, 6);
+
+    const dense = { topk: async () => ({ ids: ["notes"], scores: [0.9] }) };
+    const rescued = await activateBeforeModel({ ...base, prompt: GATED_PROMPT, dense, config: DEFAULT_CONFIG });
+    const notes = rescued.diagnostics.activated.find((entry) => entry.id === "notes")!;
+    expect(notes).toMatchObject({ source: "dense", query_terms: ["vitest"] });
+    expect(notes.lexical_norm).toBeGreaterThanOrEqual(DEFAULT_CONFIG.before_model.min_score);
+
+    const open = await activateBeforeModel({ ...base, prompt: "vitest suite", config: OPEN_GATE });
+    expect(open.diagnostics.near_misses).toEqual([]);
+  });
+
+  test("300-row latency corpus: function-word prompts inject nothing beyond baseline, `pnpm test` keeps its exact `test` hits, diagnostics mirror the injected items", async () => {
+    fixture = createHarnessFixture({ memories: [baseline, scoped, globalRow, hostLoaded, ...generateMemories(300)] });
+    const loaded = readActiveSnapshot(fixture.paths, { spawnWorker: null })!;
+    const lexical = await readLexicalSnapshot(fixture.paths);
+    expect(lexical?.documentCount).toBe(304);
+    const base = { loaded, lexical, lastScopeRef: null, host: "claude-code" as const, config: DEFAULT_CONFIG, now: FIXTURE_NOW };
+
+    const readme = await activateBeforeModel({ ...base, prompt: "do we need a readme?" });
+    expect(readme.items.map((item) => item.id)).toEqual(["baseline"]);
+    expect(readme.diagnostics.near_misses).toEqual([]);
+    const bare = await activateBeforeModel({ ...base, prompt: "a" });
+    expect(bare.items.map((item) => item.id)).toEqual(["baseline"]);
+
+    // Without a path token the 20 best raw hits are out-of-scope `test/**` rows (stated choice); the scope ref puts the 25 `test/**`
+    // before_model rows in scope (limit 39) and pins the exact `test` hits.
+    const pnpm = await activateBeforeModel({ ...base, prompt: "pnpm test", lastScopeRef: "test/hooks.test.ts" });
+    expect(pnpm.items).toHaveLength(DEFAULT_CONFIG.before_model.max_items);
+    expect(pnpm.items.map((item) => item.id).slice(0, 2)).toEqual(["baseline", "global"]);
+    for (const item of pnpm.items.slice(2)) expect(loaded.byId.get(item.id)?.scope_glob, item.id).toBe("test/**");
+    expect(pnpm.suppressed.filter((entry) => entry.kind === "low_coverage")).toEqual([]);
+    expect(pnpm.diagnostics.activated.map((entry) => entry.id)).toEqual(pnpm.items.map((item) => item.id));
+    expect(pnpm.diagnostics.near_misses).toEqual([]); // every lexical row passed both gates; rows outside the fusion width are not near misses
+    for (const entry of pnpm.diagnostics.activated) {
+      if (entry.source === "baseline") {
+        expect(entry.lexical_norm).toBeNull();
+        continue;
+      }
+      expect(entry.source).toBe("lexical");
+      expect(entry.query_terms.every((term) => term === "pnpm" || term === "test")).toBe(true);
+      expect(entry.lexical_norm).toBeGreaterThanOrEqual(DEFAULT_CONFIG.before_model.min_score);
+    }
   });
 });
 

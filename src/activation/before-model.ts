@@ -10,6 +10,10 @@
  * `recall.v1.json` that score ≥ `before_model.recall.min_score`, excluding the current session, within
  * `before_model.recall.max_bytes` and only inside what the memory items left of `before_model.max_bytes`.
  * Plain context — no enforcement, no fired line.
+ *
+ * rc.4: a lexical hit must also cover the prompt (`before_model.min_term_matches` distinct matched stems on a
+ * ≥ 3-stem prompt, an exact or alias match on a shorter one), else `low_coverage`; `diagnostics` carries per-hit
+ * scores and matched terms for hooks.log and `hm memory:why --prompt`.
  */
 
 import type { HarnessConfig } from "../core/config";
@@ -17,10 +21,10 @@ import type { SnapshotMemory } from "../core/snapshot-types";
 import type { Host } from "../core/vocabulary";
 import { RRF_K, rrfFusion, type FusionCandidate } from "./fusion";
 import { applyBudget, isHostLoadedFile, isTtlExpired, itemFromSnapshotMemory, type InjectedItem, type InjectionSource } from "./injection";
-import { normalizeLexicalScore } from "./lexical-snapshot";
+import { lexicalQueryTerms, normalizeLexicalScore, stripHangulParticles } from "./lexical-snapshot";
 import { selectRecallItems, type RecallIndex, type RecallItem } from "./recall";
 import { compareSnapshotMemories, snapshotMemoryScore } from "./scoring";
-import { scopeMatches, type LexicalSearcher, type LoadedSnapshot } from "./snapshot-reader";
+import { scopeMatches, type LexicalHit, type LexicalSearcher, type LoadedSnapshot } from "./snapshot-reader";
 import { extractScopeRefs } from "./tool-vocabulary";
 
 export interface DenseHits {
@@ -40,12 +44,22 @@ export type BeforeModelSuppressionKind =
   | "host_loaded"
   | "scope_mismatch"
   | "retrieval_miss"
+  | "low_coverage"
   | "budget_limit";
 
 export interface BeforeModelSuppression {
   id: string;
   kind: BeforeModelSuppressionKind;
   reason: string;
+}
+
+export type BeforeModelDiagnosticSource = "lexical" | "dense" | "both" | "baseline";
+
+/** Per-hit detail for `hooks.log` (debug line) and `hm memory:why --prompt`; never part of the injected text. */
+export interface BeforeModelDiagnostics {
+  activated: Array<{ id: string; source: BeforeModelDiagnosticSource; score: number; lexical_raw: number | null; lexical_norm: number | null; query_terms: string[] }>;
+  /** Top three lexical rows that failed `min_score` or the coverage gate, by normalized score. */
+  near_misses: Array<{ id: string; kind: BeforeModelSuppressionKind; lexical_norm: number | null; query_terms: string[] }>;
 }
 
 export interface BeforeModelParams {
@@ -72,6 +86,7 @@ export interface BeforeModelResult {
   denseUsed: boolean;
   /** Past-episode summaries appended after the memory items (plain context, never enforced). */
   recall: RecallItem[];
+  diagnostics: BeforeModelDiagnostics;
 }
 
 export const DENSE_HIT_THRESHOLD = 0.8;
@@ -90,15 +105,45 @@ function sourceOf(candidate: FusionCandidate): InjectionSource {
   return candidate.source === "vector" ? "dense" : "lexical";
 }
 
+/** Distinct particle-stripped stems of the matched query terms (the folding `lexicalQueryTerms` applies to the prompt). */
+function matchedStems(hit: LexicalHit): string[] {
+  return [...new Set(hit.queryTerms.map((term) => stripHangulParticles(term)))];
+}
+
+/**
+ * Coverage gate (rc.4 §3.3). `min` 0 disables it. An alias hit always passes (an alias is a deliberate recall hook).
+ * ≥ 3 content stems: at least `min` distinct matched stems. 1–2 content stems: some matched query term must be an
+ * exact index term of the row (a key of `match`), not a prefix expansion. Never called with `contentStemCount` 0:
+ * such a prompt has no query terms left, so the searcher returns no hit; the helper only compares `contentStemCount`
+ * and never divides by or indexes into the stem list.
+ */
+function coversPrompt(hit: LexicalHit, stems: readonly string[], contentStemCount: number, min: number): boolean {
+  if (min <= 0) return true;
+  if (Object.values(hit.match).some((fields) => fields.includes("aliases"))) return true;
+  if (contentStemCount >= 3) return stems.length >= min;
+  return hit.queryTerms.some((term) => Object.prototype.hasOwnProperty.call(hit.match, term));
+}
+
+/** The fused `hybrid` source reads `both` in the diagnostics; the other sources keep their names. */
+function diagnosticSource(source: InjectionSource): BeforeModelDiagnosticSource {
+  if (source === "hybrid") return "both";
+  if (source === "dense" || source === "baseline") return source;
+  return "lexical";
+}
+
 export async function activateBeforeModel(params: BeforeModelParams): Promise<BeforeModelResult> {
   const { loaded, lexical, prompt, host, config } = params;
   const nowMs = Date.parse(params.now);
   const suppressed: BeforeModelSuppression[] = [];
+  const lexicalSeen = new Map<string, { raw: number; norm: number; queryTerms: string[] }>();
+  const lowCoverage = new Map<string, string>();
   const baseline: SnapshotMemory[] = [];
   const scoped: SnapshotMemory[] = [];
 
   const pathTokens = extractScopeRefs(prompt);
   if (params.lastScopeRef !== null && params.lastScopeRef.length > 0) pathTokens.push(params.lastScopeRef);
+  const contentStems = lexicalQueryTerms(prompt);
+  const minTerms = config.before_model.min_term_matches;
 
   for (const memory of loaded.snapshot.memories) {
     if (memory.status !== "active") {
@@ -147,7 +192,13 @@ export async function activateBeforeModel(params: BeforeModelParams): Promise<Be
       for (const hit of lexical.search(prompt, Math.max(RETRIEVAL_WIDTH, scoped.length))) {
         if (!scopedIds.has(hit.id)) continue;
         const normalized = normalizeLexicalScore(hit.score);
+        const stems = matchedStems(hit);
+        lexicalSeen.set(hit.id, { raw: hit.score, norm: normalized, queryTerms: stems });
         if (normalized < config.before_model.min_score) continue;
+        if (!coversPrompt(hit, stems, contentStems.length, minTerms)) {
+          lowCoverage.set(hit.id, `matched ${String(stems.length)} of ${String(contentStems.length)} query terms`);
+          continue;
+        }
         lexicalById.set(hit.id, normalized);
         lexicalList.push({ id: hit.id, score: normalized, source: "lexical" });
       }
@@ -186,9 +237,13 @@ export async function activateBeforeModel(params: BeforeModelParams): Promise<Be
       items.push(itemFromSnapshotMemory(memory, { score, source: sourceOf(candidate) }));
     }
     for (const memory of scoped) {
-      if (!hitIds.has(memory.id)) {
-        suppressed.push({ id: memory.id, kind: "retrieval_miss", reason: `no lexical hit ≥ ${config.before_model.min_score} and no dense hit ≥ ${DENSE_HIT_THRESHOLD}` });
-      }
+      if (hitIds.has(memory.id)) continue;
+      const low = lowCoverage.get(memory.id);
+      suppressed.push(
+        low === undefined
+          ? { id: memory.id, kind: "retrieval_miss", reason: `no lexical hit ≥ ${config.before_model.min_score} and no dense hit ≥ ${DENSE_HIT_THRESHOLD}` }
+          : { id: memory.id, kind: "low_coverage", reason: low }
+      );
     }
   } else {
     for (const memory of scoped) suppressed.push({ id: memory.id, kind: "retrieval_miss", reason: "empty prompt" });
@@ -221,5 +276,21 @@ export async function activateBeforeModel(params: BeforeModelParams): Promise<Be
     }
   }
 
-  return { items: budget.included, suppressed, text, lexicalUsed, denseUsed, recall };
+  const minScore = config.before_model.min_score;
+  const diagnostics: BeforeModelDiagnostics = {
+    activated: budget.included.map((item) => {
+      const seen = lexicalSeen.get(item.id);
+      return { id: item.id, source: diagnosticSource(item.source), score: item.score, lexical_raw: seen?.raw ?? null, lexical_norm: seen?.norm ?? null, query_terms: seen?.queryTerms ?? [] };
+    }),
+    near_misses: suppressed
+      .flatMap((entry) => {
+        const seen = lexicalSeen.get(entry.id);
+        if (seen === undefined) return [];
+        if (entry.kind !== "low_coverage" && !(entry.kind === "retrieval_miss" && seen.norm < minScore)) return [];
+        return [{ id: entry.id, kind: entry.kind, lexical_norm: seen.norm, query_terms: seen.queryTerms }];
+      })
+      .sort((left, right) => (right.lexical_norm ?? 0) - (left.lexical_norm ?? 0) || left.id.localeCompare(right.id))
+      .slice(0, 3),
+  };
+  return { items: budget.included, suppressed, text, lexicalUsed, denseUsed, recall, diagnostics };
 }

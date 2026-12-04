@@ -601,6 +601,8 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
     result.detail.lexical = activation.lexicalUsed;
     result.detail.dense = activation.denseUsed;
     result.detail.suppressed = activation.suppressed;
+    result.detail.activated = activation.diagnostics.activated;
+    result.detail.near_misses = activation.diagnostics.near_misses;
     result.detail.recall = activation.recall.map((item) => item.id);
   }
 

@@ -9,6 +9,9 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { runHook, spawnedByWorker, summarizeHookResult, WORKER_PID_MAX_AGE_MS, type HookResult } from "../src/adapters/hook-core";
+import type { BeforeModelDiagnostics } from "../src/activation/before-model";
+import { formatHookLogLine } from "../src/adapters/hook-io";
+import { parseHookLogLine } from "../src/cli/lib/hooks-log";
 import { normalizeClaudeCode, renderClaudeCode } from "../src/adapters/hosts/claude-code";
 import type { EpisodeDescriptor } from "../src/core/episode-types";
 import type { ClaudeCodeHookStdin, NormalizedHookInput } from "../src/core/hook-types";
@@ -676,6 +679,25 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
     const unscoped = await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "how should I prepare statements?", prompt_id: "p-7" }));
     expect(unscoped.activated).not.toContain(scopedConvention.id);
     expect(unscoped.detail.suppressed).toEqual(expect.arrayContaining([expect.objectContaining({ id: scopedConvention.id, kind: "scope_mismatch" })]));
+  });
+
+  test("before_model: result.detail carries per-hit diagnostics (activated, near_misses); the hooks.log summary line still parses", async () => {
+    const korean = await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "테스트 전에 시드 스크립트를 먼저 실행해야 해?", prompt_id: "p-14" }));
+    expect(korean.activated).toContain(seedPitfall.id);
+    const activated = korean.detail.activated as BeforeModelDiagnostics["activated"];
+    const seed = activated.find((entry) => entry.id === seedPitfall.id)!;
+    expect(seed.source).toBe("lexical");
+    expect(seed.lexical_norm).toBeGreaterThanOrEqual(0.35);
+    expect(seed.lexical_raw).toBeGreaterThan(seed.lexical_norm!);
+    expect([...seed.query_terms].sort()).toEqual(["스크립트", "시드", "테스트"]);
+    const misses = korean.detail.near_misses as BeforeModelDiagnostics["near_misses"];
+    expect(misses.length).toBeLessThanOrEqual(3);
+    for (const miss of misses) {
+      expect(["retrieval_miss", "low_coverage"]).toContain(miss.kind);
+      expect(typeof miss.lexical_norm).toBe("number");
+    }
+    const line = formatHookLogLine(summarizeHookResult(korean, 5), FIXTURE_NOW);
+    expect(parseHookLogLine(line)).toMatchObject({ event: "prompt", activated: korean.activated.length, suppressed: korean.suppressed, status: "ok" });
   });
 
   test("before_model consumes the worker notify file into a systemMessage and uses the dense client when configured", async () => {
