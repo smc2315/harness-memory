@@ -242,12 +242,15 @@ Mechanism, all at birth:
   prompt text in `buildEpisodeDescriptor` (`src/dream/episode.ts`), like the other flags; `EpisodeFlags.grant?: 1` is
   optional so stored queue files stay valid. A turn whose only signal is the grant has no evidence weight (`no_signal`)
   and is never extracted — the flag matters only when the episode yields facts for other reasons. (Lexicon amended at
-  implementation, final review: the English negations gain `nobody|no one|none`; a sentence ends at `.` / `!` / `?`
-  followed by whitespace or the end of the text, or at a newline, so `ops.team` / `v1.2` do not split it; an English
-  negation vetoes only the cue's own clause — the text before the cue is judged from the last `,` / `;` / `—` / `–` on, so
-  "Don't worry, you can use the admin token" is a grant — while the Korean negations keep the whole sentence prefix as
-  their window ("쓰지 마, 써도 된다고 누가 그래" stays a prohibition); `-지 마` (with `세요` / `라` / `요`) and `불가` need a
-  non-Hangul follower (`이미지마다`, `불가피하게` are ordinary words; `불가능` stays a negation) and `금지` stays bare because
+  implementation, final review: the English negations gain `nobody|no one|none`; a sentence ends at `!` / `?`, at a `.`
+  followed by whitespace or the end of the text, or at a newline, so `ops.team` / `v1.2` do not split it while
+  "써도 돼?ㅋㅋ" stays a question; an English negation vetoes only the cue's own clause — the text before the cue is judged
+  from the last `,` / `;` / `—` / `–` on, so "Don't worry, you can use the admin token" is a grant, except that a clause
+  made only of negation words extends into the next one, so "Never, ever go ahead and merge it" stays a prohibition —
+  while the Korean negations keep the whole sentence prefix as their window ("쓰지 마, 써도 된다고 누가 그래" stays a
+  prohibition); `-지 마` (with `세요` / `라` / `요` / `십시오` / `시오` / `시고`) needs a non-Hangul follower and `불가` is a
+  negation unless `피` follows (`이미지마다`, `불가피하게` are ordinary words; `쓰지 마십시오`, `불가능` and the `불가하다`
+  conjugations `불가합니다` / `불가하여` / `불가함` stay negations) and `금지` stays bare because
   `금지된` / `금지라` are still the prohibition; the bare `ok(ay) to` cue is skipped after `looks|seems|sounds|feels` ("looks
   ok to me" is a review idiom); and `normalizeFact`'s prohibition-cue list below gains
   `cannot|can't|should not|shouldn't|won't|nobody|no one|not (allowed|permitted|ok|okay|fine)` while `stop` counts only as
@@ -289,8 +292,9 @@ has the first two and is the model.
    `되다`); the set is tested against stems and original forms alike (amended at implementation, final review: the
    query-side `processTerm` tests the set against the term's particle-stripped stem as well, so `지금은` / `다시는` / `지금도`
    go with `지금` / `다시` on both sides of the coverage gate; and the common inflected forms of the one-syllable function
-   words, which the stripper never reduces, are listed as they occur — `것을 것이 것은 것도 것과 것에 것만`, `수가 수는 수도
-   수를`, `등을 등의 등은 등이 등과 등에`, `저는 저도 저의 저를 저희 제가 제`, `이는 이가 이를 이도`, `그는 그가 그를 그도 그의`).
+   words, which the stripper never reduces, are listed as they occur — `것을 것이 것은 것도 것과 것에 것만`, `수가 수는
+   수를` (not `수도`, which is the content noun — capital city, water supply — at least as often as `수 + 도`), `등을 등의
+   등은 등이 등과 등에`, `저는 저도 저의 저를 저희 제가 제`, `이는 이가 이를 이도`, `그는 그가 그를 그도 그의`).
    Particle stripping is unchanged.
 2. **Prefix floors.** `prefix` becomes a predicate: Latin terms expand only at ≥ 4 characters
    (`LEXICAL_PREFIX_MIN_CHARS`), Hangul terms only at ≥ 3 syllables (`LEXICAL_PREFIX_MIN_HANGUL`). Exact matches still
@@ -356,9 +360,9 @@ The prompt renderer marks a transient resolving line `(transient retry: same com
 validator rejection `transient_retry` drops a `create` / `propose_supersede` fact of kind `failure_resolution` (or type
 `pitfall`) whose cited failure evidence — `tool_fail` lines, and `tool_ok` lines whose `resolution_of` names a transient
 entry — is all transient, when the episode was extracted for other signals (amended at implementation: a
-`failure_resolution` fact that cites no tool line at all — prompt and assistant lines only — is rejected the same way when
-every failure entry of the episode is transient, since it can describe nothing else; the same fact as a `correction` is
-left alone).
+`failure_resolution` fact that cites no failure line — no `tool_fail` and no resolving `tool_ok`; an unrelated `tool_ok`
+cannot make it about anything but the failures — is rejected the same way when every failure entry of the episode is
+transient, since it can describe nothing else; the same fact as a `correction` is left alone).
 
 Scope: pairs inside one segment. Cross-turn pairs (`pendingFailures` across turns) keep today's weight; they are rare and
 the resolving turn usually holds other work. Replay s02 (`npm` → `pnpm`, an `ls` between) and s08 (six different

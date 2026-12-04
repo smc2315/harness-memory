@@ -794,6 +794,9 @@ describe("lexical query hygiene (rc.4 §3.1–3.2)", () => {
     expect(lexicalQueryTerms("고양이에게는")).toEqual(["고양이"]);
     // HOOK-5: `등을` is a listed inflected function word; `확인해줘` itself shows the `-해줘` suffix is stopped only as a standalone token
     expect(lexicalQueryTerms("등을 확인해줘")).toEqual(["확인해줘"]);
+    // final fix-up RR-4: `수도` is the content noun (capital city, water supply) at least as often as `수 + 도`, so it is not stopped
+    expect(LEXICAL_STOP_WORDS.has("수도")).toBe(false);
+    expect(lexicalQueryTerms("수도 요금 처리 스크립트")).toEqual(["수도", "요금", "처리", "스크립트"]);
   });
 
   test("both option sets query with the shared processTerm and prefix predicate; the index side and the tokenizer stamp are unchanged", () => {

@@ -561,7 +561,15 @@ describe("hm memory:edit", () => {
     expect(hinted.decision.activated.map((item) => item.id)).toEqual([fetchId]);
     const mcpEdit = await runHm(project, ["memory:edit", mcpId, "--signature", "mcp:any:substring:merge_requests/34"], clockOptions());
     expect(mcpEdit.code).toBe(0);
-    expect(mcpEdit.stdout).toContain("check: hm memory:why --tool mcp --target");
+    // final fix-up CLI-1 (mcp leg): the colon signature spec carries only the bare `mcp` family, which memory:why --tool cannot
+    // resolve (`isCanonicalTool('mcp')` is false → `other`), so the hint spells the hook-side name with placeholders and says why.
+    expect(mcpEdit.stdout).toContain('check: hm memory:why --tool mcp__<server>__<tool> --target "<the command, path or url the hook would see>"');
+    expect(mcpEdit.stdout).toContain("note: MCP signatures cannot yet be passed to memory:why by family — substitute the server and tool the hook sees");
+    expect(mcpEdit.stdout).not.toContain("--tool mcp --target");
+    // the placeholder spelling, filled in, resolves to a concrete `mcp:<server>/<tool>` the bare `mcp` glob covers, and the row activates
+    const mcpHinted = (await runHm(project, ["memory:why", "--tool", "mcp__gitlab__merge_request", "--target", "projects/12/merge_requests/34/merge", "--json"], clockOptions())).json<MemoryWhyReport>();
+    expect(mcpHinted.tool).toEqual({ host_name: "mcp__gitlab__merge_request", canonical: "mcp:gitlab/merge_request", dialect: null });
+    expect(mcpHinted.decision.activated.map((item) => item.id)).toEqual([mcpId]);
   });
 
   test("a twin collision is refused naming the twin and leaves the row untouched", async () => {

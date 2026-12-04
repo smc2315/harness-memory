@@ -37,20 +37,26 @@ export interface MemoryEditReport {
 /**
  * Four lines: signature before → after, authority before → after (TTL note), the row, and the `memory:why` check to run
  * next. The hinted `--tool` is the first canonical family of the signature's tool glob, which `memory:why` resolves on the
- * claude-code host (`canonicalizeHostTool` passes canonical names through); for an `mcp` signature the stored glob itself
- * is printed, since the hook sees `mcp:<server>/<tool>` and the bare family would match no concrete tool.
+ * claude-code host (`canonicalizeHostTool` passes canonical names through). An `mcp` signature can only carry the bare
+ * family (the colon spec has no room for `mcp:<server>/<tool>`), and `memory:why --tool mcp` resolves to `other`
+ * (`isCanonicalTool('mcp')` is false), so its hint spells the hook-side name with placeholders — `mcp__<server>__<tool>`,
+ * which canonicalizes to a concrete `mcp:<server>/<tool>` the family glob covers — and a fifth line says why (final review
+ * CLI-1; passing an MCP signature to `memory:why` by family is carried to the rc.5 notes).
  */
 export function renderEditReport(before: MemoryRecord, after: MemoryRecord): string[] {
   const tool = after.triggerSignature === null ? "*" : after.triggerSignature.tool;
   const families = toolGlobFamilies(tool);
-  const family = families[0] === "mcp" && families.length === 1 ? tool : (families[0] ?? tool);
+  const mcpOnly = families.length === 1 && families[0] === "mcp";
+  const family = mcpOnly ? "mcp__<server>__<tool>" : (families[0] ?? tool);
   const ttlCleared = before.ttlExpiresAt !== null && after.ttlExpiresAt === null;
-  return [
+  const lines = [
     `edit: ${shortId(after.id)} signature ${formatSignature(before.triggerSignature)} → ${formatSignature(after.triggerSignature)}`,
     `  authority ${before.authority} → ${after.authority}${ttlCleared ? " (ttl cleared)" : ""}`,
     `  ${memoryLine(after)}`,
     `  check: hm memory:why --tool ${family} --target "<the command, path or url the hook would see>"`,
   ];
+  if (mcpOnly) lines.push("  note: MCP signatures cannot yet be passed to memory:why by family — substitute the server and tool the hook sees");
+  return lines;
 }
 
 export async function runMemoryEdit(ctx: CommandContext): Promise<number> {

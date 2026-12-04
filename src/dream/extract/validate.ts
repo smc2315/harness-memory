@@ -620,8 +620,9 @@ function validateFact(original: ExtractionFact, ordinal: number, ctx: FactContex
   // V14 (0.6.0-rc.4 §4.1) — a transient retry teaches nothing: a create / propose_supersede of kind failure_resolution
   // (or type pitfall) whose cited failure evidence is non-empty and entirely transient is rejected. The episode reached
   // the extractor for its other signals; facts about those cite other lines. Runs after V12 and before V13 (§1.2).
-  // A failure_resolution fact that cites no tool line at all (prompt / assistant lines only) can only be about the
-  // episode's failures, so when every failure entry is transient it is the same non-lesson (final review BIRTH-2).
+  // A failure_resolution fact that cites no failure line (no tool_fail and no resolving tool_ok — an unrelated tool_ok
+  // cannot make it about anything but the failures) can only be about the episode's failures, so when every failure
+  // entry is transient it is the same non-lesson (final review BIRTH-2).
   if ((fact.action === "create" || fact.action === "propose_supersede") && (fact.knowledge_kind === "failure_resolution" || fact.type === "pitfall")) {
     const evidence = citedFailureEvidence(fact.evidence_refs, ctx.seqMap, ctx.descriptor.failure_signatures);
     if (evidence.cited.length > 0 && evidence.cited.length === evidence.transient.length) {

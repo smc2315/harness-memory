@@ -122,8 +122,9 @@ export const LEXICAL_STOP_WORDS: ReadonlySet<string> = new Set([
   "그", "이", "저", "것", "수", "등", "및", "또는", "그리고", "하지만", "하지", "좀", "다시", "지금", "뭐", "어떻게", "왜", "언제", "어디",
   "해줘", "해주세요", "주세요", "있다", "없다", "하다", "되다",
   // The common inflected forms of the one-syllable function words (§3.1 amended, final review HOOK-5): the particle
-  // stripper never reduces them (the stem would be one syllable), so they are listed as they occur.
-  "것을", "것이", "것은", "것도", "것과", "것에", "것만", "수가", "수는", "수도", "수를", "등을", "등의", "등은", "등이", "등과", "등에",
+  // stripper never reduces them (the stem would be one syllable), so they are listed as they occur. `수도` is left out:
+  // it is the content noun (capital city, water supply) at least as often as `수 + 도` (final fix-up RR-4).
+  "것을", "것이", "것은", "것도", "것과", "것에", "것만", "수가", "수는", "수를", "등을", "등의", "등은", "등이", "등과", "등에",
   "저는", "저도", "저의", "저를", "저희", "제가", "제", "이는", "이가", "이를", "이도", "그는", "그가", "그를", "그도", "그의",
 ]);
 /** Prefix expansion only for Latin terms this long (`do → docs`, `pub → publish` must not count as hits). */

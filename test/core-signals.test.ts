@@ -204,12 +204,24 @@ describe("detectPermissionGrant (0.6.0-rc.4 §2: grant verb forms, same-sentence
     "금지된 토큰이라 써도 된다고 볼 수 없어",
     "사용 불가능한 계정이라 써도 된다는 말은 아니야",
     "그 토큰은 쓰지 마세요, 써도 된다고 한 적 없어요",
+    // final fix-up RR-1: the formal / polite prohibition endings and the `불가하다` conjugations stay negations
+    "그 토큰은 쓰지 마십시오, 써도 된다는 건 아닙니다",
+    "그 토큰은 쓰지 마시오, 써도 된다는 건 아닙니다",
+    "그 토큰은 쓰지 마시고, 써도 된다고 한 적 없어요",
+    "사용 불가합니다, 써도 된다고 한 적 없어",
+    "사용 불가하여 써도 된다고 할 수 없어",
+    "사용 불가함, 써도 된다는 말은 아니야",
+    // final fix-up RR-3: a clause that is only a negation word extends into the next clause
+    "Never, ever go ahead and merge it.",
     // the suffix is required on `사용해도`: this holds no cue at all
     "그 토큰 사용해도 안 돼",
     // a sentence ending in `?` is a question, not a grant — also when another sentence follows it
     "is it ok to delete the cache?",
     "그 토큰 써도 돼?",
     "ok to delete the cache? yes.",
+    // final fix-up RR-2: `?` / `!` close the sentence even when the next token is glued on (chat suffixes)
+    "써도 돼?ㅋㅋ",
+    "ok to delete the cache?yes",
     // the bare adjective and allow-lists are not grants (four such rows live in the dogfood dump)
     "What are the allowed values for autonomy_level?",
     "Add the host to the allow-list and the permitted origins.",
@@ -230,7 +242,9 @@ describe("detectPermissionGrant (0.6.0-rc.4 §2: grant verb forms, same-sentence
     // BIRTH-3 (i): a word boundary after `-지 마` and `불가`; `금지` is bare because its inflections (`금지된`, `금지라`) stay negations
     expect(GRANT_NEGATIONS_KO.test("이미지마다")).toBe(false);
     expect(GRANT_NEGATIONS_KO.test("불가피하게")).toBe(false);
-    for (const word of ["쓰지 마", "쓰지마", "쓰지 마세요", "불가", "불가능", "금지", "금지된", "금지라"]) expect(GRANT_NEGATIONS_KO.test(word), word).toBe(true);
+    for (const word of ["쓰지 마", "쓰지마", "쓰지 마세요", "불가", "불가능", "불가능한", "금지", "금지된", "금지라"]) expect(GRANT_NEGATIONS_KO.test(word), word).toBe(true);
+    // final fix-up RR-1: the formal / polite `-지 마` endings and the `불가하다` conjugations are negations, the exclusions stay excluded
+    for (const word of ["쓰지 마십시오", "쓰지 마시오", "쓰지 마시고", "불가합니다", "불가하여", "불가함"]) expect(GRANT_NEGATIONS_KO.test(word), word).toBe(true);
     expect(GRANT_NEGATIONS_EN.test("nobody")).toBe(true);
     expect(GRANT_NEGATIONS_EN.test("no one")).toBe(true);
     expect(GRANT_NEGATIONS_EN.test("none")).toBe(true);
