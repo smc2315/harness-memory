@@ -347,7 +347,10 @@ nothing was learned), so a turn whose only signal is a transient pair is `no_sig
 The prompt renderer marks a transient resolving line `(transient retry: same command, nothing changed between)`. A new
 validator rejection `transient_retry` drops a `create` / `propose_supersede` fact of kind `failure_resolution` (or type
 `pitfall`) whose cited failure evidence — `tool_fail` lines, and `tool_ok` lines whose `resolution_of` names a transient
-entry — is all transient, when the episode was extracted for other signals.
+entry — is all transient, when the episode was extracted for other signals (amended at implementation: a
+`failure_resolution` fact that cites no tool line at all — prompt and assistant lines only — is rejected the same way when
+every failure entry of the episode is transient, since it can describe nothing else; the same fact as a `correction` is
+left alone).
 
 Scope: pairs inside one segment. Cross-turn pairs (`pendingFailures` across turns) keep today's weight; they are rare and
 the resolving turn usually holds other work. Replay s02 (`npm` → `pnpm`, an `ls` between) and s08 (six different

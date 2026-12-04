@@ -849,14 +849,14 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
     const capped: HarnessConfig = { ...FULL, extraction: { ...FULL.extraction, max_auto_activations_per_day: 1 } };
     const failureLines = (turnKey: string, seq: number, command = "npm run build"): LedgerLine[] => [
       promptLine("run the build", { seq, turn_key: turnKey }),
-      toolFailLine(command, 'Exit code 1\nnpm ERR! Missing script: "build"', {
+      toolFailLine(command, `Exit code 1\nnpm ERR! Missing script: "${command.split(/\s+/).pop() ?? "build"}"`, {
         seq: seq + 1,
         turn_key: turnKey,
         program_token: "pm run build",
         exit_code: 1,
         failure_class: "exit_1",
       }),
-      assistantLine("npm run build failed; the scripts are defined for pnpm.", { seq: seq + 2, turn_key: turnKey }),
+      assistantLine(`${command} failed; the scripts are defined for pnpm.`, { seq: seq + 2, turn_key: turnKey }),
     ];
     const pitfall = (pattern: string, summary: string) =>
       factFixture({

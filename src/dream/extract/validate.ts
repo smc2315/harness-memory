@@ -1,5 +1,5 @@
 /**
- * Fact validation V1–V12 (spec §5.6; V12 from the verification round) with the precedence rules for the scope/tool intersection
+ * Fact validation V1–V14 (spec §5.6; V12 from the verification round; V13 / V14 from 0.6.0-rc.4 §1.2 / §4.1) with the precedence rules for the scope/tool intersection
  * sets (correction_for union → import rule → tool-less correction/remember episodes) and the
  * run-level circuit breaker (non-JSON, > 8 facts, > 50 % hallucinated refs → `suspect`).
  *
@@ -620,10 +620,16 @@ function validateFact(original: ExtractionFact, ordinal: number, ctx: FactContex
   // V14 (0.6.0-rc.4 §4.1) — a transient retry teaches nothing: a create / propose_supersede of kind failure_resolution
   // (or type pitfall) whose cited failure evidence is non-empty and entirely transient is rejected. The episode reached
   // the extractor for its other signals; facts about those cite other lines. Runs after V12 and before V13 (§1.2).
+  // A failure_resolution fact that cites no tool line at all (prompt / assistant lines only) can only be about the
+  // episode's failures, so when every failure entry is transient it is the same non-lesson (final review BIRTH-2).
   if ((fact.action === "create" || fact.action === "propose_supersede") && (fact.knowledge_kind === "failure_resolution" || fact.type === "pitfall")) {
     const evidence = citedFailureEvidence(fact.evidence_refs, ctx.seqMap, ctx.descriptor.failure_signatures);
     if (evidence.cited.length > 0 && evidence.cited.length === evidence.transient.length) {
       return reject("transient_retry", `every cited failure line (${evidence.transient.join(", ")}) is a transient retry: the unchanged command succeeded with nothing between`);
+    }
+    const entries = ctx.descriptor.failure_signatures;
+    if (fact.knowledge_kind === "failure_resolution" && evidence.cited.length === 0 && entries.length > 0 && entries.every((entry) => entry.transient === true)) {
+      return reject("transient_retry", `a failure_resolution fact citing no tool line while every failure of the episode (${entries.map((entry) => entry.sig).join(", ")}) is a transient retry: the unchanged command succeeded with nothing between`);
     }
   }
 
@@ -697,7 +703,7 @@ function suspectResult(reason: SuspectReason, ordinals: readonly { ordinal: numb
   };
 }
 
-/** Runs V2–V11 over parsed facts and applies the circuit breaker. V1 failures arrive via `schemaRejects`. */
+/** Runs V2–V14 over parsed facts and applies the circuit breaker. V1 failures arrive via `schemaRejects`. */
 export function validateExtraction(input: ValidateExtractionInput): ValidationResult {
   const facts = input.output.facts;
   const schemaRejects = input.schemaRejects ?? [];

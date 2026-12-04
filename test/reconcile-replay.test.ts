@@ -16,7 +16,7 @@ import type { EpisodeDescriptor } from "../src/core/episode-types";
 import type { ExtractionFact } from "../src/core/extraction-types";
 import type { LedgerLine } from "../src/core/ledger-types";
 import { resolvePaths } from "../src/core/paths";
-import { LIVE_STATUSES } from "../src/core/vocabulary";
+import { LIVE_STATUSES, type TriggerSignature } from "../src/core/vocabulary";
 import { hasWriteOp } from "../src/db/meta";
 import { selectAll } from "../src/db/sql";
 import { EpisodeRepository } from "../src/db/repositories/episodes";
@@ -59,16 +59,17 @@ beforeEach(async () => {
 
 /** A bare failure turn: prompt + tool_fail without resolution (evidence_weight 1); `command` is the failing line a claim's signature must match (V13). */
 function bareFailureLines(turnKey: string, seqBase: number, command = "npm test", programToken = "pm test"): LedgerLine[] {
+  const script = command.split(/\s+/).pop() ?? "test";
   return [
     promptLine("run the tests", { seq: seqBase, turn_key: turnKey }),
-    toolFailLine(command, "Exit code 1\nnpm ERR! Missing script: \"test\"", {
+    toolFailLine(command, `Exit code 1\nnpm ERR! Missing script: "${script}"`, {
       seq: seqBase + 1,
       turn_key: turnKey,
       program_token: programToken,
       exit_code: 1,
       failure_class: "exit_1",
     }),
-    assistantLine("npm test failed; the scripts are defined for pnpm.", { seq: seqBase + 2, turn_key: turnKey }),
+    assistantLine(`${command} failed; the scripts are defined for pnpm.`, { seq: seqBase + 2, turn_key: turnKey }),
   ];
 }
 
@@ -1900,12 +1901,12 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     ];
   }
 
-  const policyFact = (pattern: string, summary: string) =>
+  const policyFact = (pattern: string, summary: string, signature: Partial<TriggerSignature> = {}) =>
     factFixture({
       type: "policy",
       summary,
       details: "Main is protected; the release workflow merges.",
-      trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern },
+      trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern, ...signature },
       knowledge_kind: "convention",
       evidence_refs: ["e2", "e3"],
       aliases: [],
@@ -1929,7 +1930,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     expect(new ProposalRepository(db).countOpen()).toBe(0);
 
     const standardLines = protectedPushLines("p94s", 9450);
-    const standard = applyRun(db, { descriptor: descriptorFromLines(standardLines, { sessionId: "session-std", turnKey: "p94s" }), lines: standardLines, output: outputFixture([{ ...policyFact("git push origin main", "Open a pull request for every change; force-pushing is not allowed here."), trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "^git push origin main$" } }]), config: STANDARD, now: isoPlus(REPLAY_NOW, { hours: 1 }) });
+    const standard = applyRun(db, { descriptor: descriptorFromLines(standardLines, { sessionId: "session-std", turnKey: "p94s" }), lines: standardLines, output: outputFixture([policyFact("^git push origin main$", "Open a pull request for every change; force-pushing is not allowed here.", { pattern_kind: "regex" })]), config: STANDARD, now: isoPlus(REPLAY_NOW, { hours: 1 }) });
     const parked = standard.op.report.created[0]!;
     expect(standard.op.report.activated).toEqual([]);
     expect(standard.op.report.outcomes[0]?.detail).toContain("tier=candidate:type");

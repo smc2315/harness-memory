@@ -408,8 +408,17 @@ describe("validator table (§5.6)", () => {
     expect(run([pair({ knowledge_kind: "correction" })], transient, transientSeqMap).outcomes[0]).toMatchObject({ rejection: "transient_retry" });
     // citing the correction prompt as well does not rescue it: the failure evidence is still all transient.
     expect(run([pair({ evidence_refs: ["e3201", "e3202", "e3203"] })], transient, transientSeqMap).outcomes[0]).toMatchObject({ rejection: "transient_retry" });
-    // no failure evidence cited → V14 is silent (the prompt and the package.json read).
-    expect(run([pair({ evidence_refs: ["e3201", "e3204"], trigger_signature: null, lifecycle_triggers: ["before_model"], type: "policy", scope_glob: "package.json" })], transient, transientSeqMap).accepted).toHaveLength(1);
+    // no failure evidence cited (the prompt and the package.json read): a correction fact is left alone, but a failure_resolution fact
+    // can only be about the episode's failures, and every one of them is transient → rejected (final review BIRTH-2).
+    const uncited = { evidence_refs: ["e3201", "e3204"], trigger_signature: null, lifecycle_triggers: ["before_model"] as const, type: "policy" as const, scope_glob: "package.json" };
+    expect(run([pair({ ...uncited, knowledge_kind: "correction" })], transient, transientSeqMap).accepted).toHaveLength(1);
+    expect(run([pair({ ...uncited })], transient, transientSeqMap).outcomes[0]).toMatchObject({
+      rejection: "transient_retry",
+      detail: "a failure_resolution fact citing no tool line while every failure of the episode (bash|exit_127|pm test) is a transient retry: the unchanged command succeeded with nothing between",
+    });
+    // … and not when a genuine (non-transient) failure entry exists or the episode has no failure at all.
+    expect(run([pair({ ...uncited })], descriptorFor([...transientLines, toolFailLine("npm run lint", 'Exit code 1\nnpm ERR! Missing script: "lint"', { seq: 3205, turn_key: "p32", program_token: "pm lint", failure_class: "exit_1" })]), transientSeqMap).accepted).toHaveLength(1);
+    expect(run([pair({ ...uncited, evidence_refs: ["e3201"] })], descriptorFor([transientLines[0]!]), transientSeqMap).accepted).toHaveLength(1);
     // a second, genuine resolution in the same episode: cited together with the pair (its tool_fail included) → not all transient; cited alone → untouched.
     const mixedLines: LedgerLine[] = [
       ...transientLines,
@@ -1051,6 +1060,50 @@ describe("V13 signature evidence (0.6.0-rc.4 §1.2)", () => {
     const remembered = fact({ type: "policy", summary: "Run pnpm lint before every git commit in this repository.", details: "Lint must pass before a commit is made.", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git commit" }, evidence_refs: ["e9601"], knowledge_kind: "convention", aliases: ["커밋 전 린트"] });
     expect(run([remembered], descriptorFor(rememberLines), seqMapOf(rememberLines)).accepted[0]).toMatchObject({ relabels: [], signature_precision: "mistake_exact" });
     expect(run([{ ...remembered, evidence_refs: ["e9602"] }], descriptorFor(rememberLines), seqMapOf(rememberLines)).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
+  });
+
+  test("(d) a path target: the flagged prompt leg resolves through extractScopeRefs; url / any targets match the digest like command", () => {
+    // (i) path via the correction prompt: the prompt names the file the glob covers. The turn carries an edit of another file so
+    // the episode's tool set holds `edit` (a tool-less turn would need the literal pattern in the prompt, V4's citation rule).
+    const envPrompt: LedgerLine[] = [
+      promptLine("아니, src/config/.env 는 건드리지 마 — .env.example 을 써", { seq: 9801, turn_key: "p98", correction: 1 }),
+      toolOkLine("(2 lines)", { seq: 9802, turn_key: "p98", tool: "edit", shell_dialect: null, scope_refs: ["src/config/.env.example"] }),
+      assistantLine("Understood: .env.example edited, .env left alone.", { seq: 9803, turn_key: "p98" }),
+    ];
+    const envFact = (pattern: string) =>
+      fact({
+        summary: "Edit .env.example for new settings; src/config/.env is local only and never reaches the team.",
+        details: "The user forbade touching the real env file.",
+        trigger_signature: { tool: "edit", target: "path", pattern_kind: "glob", pattern },
+        relevant_tools: ["edit"],
+        evidence_refs: ["e9801"],
+        knowledge_kind: "correction",
+        aliases: ["env file"],
+      });
+    const envDescriptor = descriptorFor(envPrompt);
+    expect(envDescriptor.flags).toEqual({ correction: 1 });
+    const envAccepted = run([envFact("**/.env")], envDescriptor, seqMapOf(envPrompt));
+    expect(envAccepted.accepted).toHaveLength(1);
+    expect(envAccepted.accepted[0]).toMatchObject({ relabels: [] });
+    expect(run([envFact("**/*.lock")], envDescriptor, seqMapOf(envPrompt)).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
+    // (ii) url via the failing fetch line: the digest is the url, matched like a command.
+    const fetchLines: LedgerLine[] = [
+      promptLine("check the incident list", { seq: 9901, turn_key: "p99" }),
+      toolFailLine("https://status.internal.example.com/api/v1/incidents", "403 Forbidden", { seq: 9902, turn_key: "p99", tool: "fetch", host_tool: "WebFetch", shell_dialect: null, program_token: null }),
+      assistantLine("The status API refuses the anonymous call.", { seq: 9903, turn_key: "p99" }),
+    ];
+    const fetchFact = (pattern: string) =>
+      fact({
+        summary: "The internal status API needs the service token; an anonymous fetch is refused with 403.",
+        details: "Pass the STATUS_TOKEN header on every call to the status host.",
+        trigger_signature: { tool: "fetch", target: "url", pattern_kind: "substring", pattern },
+        relevant_tools: ["fetch"],
+        evidence_refs: ["e9902"],
+        knowledge_kind: "correction",
+        aliases: ["status api"],
+      });
+    expect(run([fetchFact("status.internal.example.com")], descriptorFor(fetchLines), seqMapOf(fetchLines)).accepted).toHaveLength(1);
+    expect(run([fetchFact("status.other.example.com")], descriptorFor(fetchLines), seqMapOf(fetchLines)).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
   });
 
   test("reinforce and propose_stale facts are never judged (their signature never changes a stored row)", () => {
