@@ -166,7 +166,7 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
 
   test("excerptMatchText: tool excerpts yield the command, tool and dialect; a prompt excerpt its flags and text; fired / marker / assistant excerpts are not evidence", () => {
     expect(excerptMatchText("e5 [tool_ok] bash(bash): curl https://gitlab.example/api/v4/projects/12/merge_requests → ok")).toEqual({ kind: "tool_ok", text: "curl https://gitlab.example/api/v4/projects/12/merge_requests", tool: "bash", dialect: "bash", ...noFlags });
-    expect(excerptMatchText("e5 [tool_ok] bash(bash): curl https://gitlab.example/health → patch-web-server up")).toEqual({ kind: "tool_ok", text: "curl https://gitlab.example/health", tool: "bash", dialect: "bash", ...noFlags });
+    expect(excerptMatchText("e5 [tool_ok] bash(bash): curl https://gitlab.example/health → proxy-web-server up")).toEqual({ kind: "tool_ok", text: "curl https://gitlab.example/health", tool: "bash", dialect: "bash", ...noFlags });
     expect(excerptMatchText("e7 [tool_fail] bash(powershell) class=exit_code sig=bash:exit_code:curl input: curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge error: 405 Method Not Allowed")).toEqual({ kind: "tool_fail", text: "curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge", tool: "bash", dialect: "powershell", ...noFlags });
     expect(excerptMatchText("e8 [tool_ok] bash(bash) resolves=bash:exit_code:npm input: pnpm test output_head: 12 passed")).toEqual({ kind: "tool_ok", text: "pnpm test", tool: "bash", dialect: "bash", ...noFlags });
     expect(excerptMatchText(EDIT_EXCERPT)).toEqual({ kind: "tool_ok", text: "src/config/.env.local", tool: "edit", dialect: null, ...noFlags });
@@ -202,8 +202,8 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
     // the prompt leg uses the text-citation rule: a regex is never quoted
     expect(auditSignature(PUT_REGEX, [PROMPT_EXCERPT])).toBe("unsupported");
     // tool output is not a cited command
-    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "substring", pattern: "patch-web-server" }, ["e5 [tool_ok] bash(bash): curl https://gitlab.example/health → patch-web-server up"])).toBe("unsupported");
-    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "substring", pattern: "patch-web-server" }, ["e5 [tool_ok] bash(bash): curl https://patch-web-server.internal/health → ok"])).toBe("supported");
+    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "substring", pattern: "proxy-web-server" }, ["e5 [tool_ok] bash(bash): curl https://gitlab.example/health → proxy-web-server up"])).toBe("unsupported");
+    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "substring", pattern: "proxy-web-server" }, ["e5 [tool_ok] bash(bash): curl https://proxy-web-server.internal/health → ok"])).toBe("supported");
     // path targets are matched over the excerpt's path tokens
     expect(auditSignature(ENV_GLOB, [EDIT_EXCERPT])).toBe("supported");
     expect(auditSignature(ENV_GLOB, ["e4 [tool_ok] edit: src/config/settings.ts → ok"])).toBe("unsupported");
@@ -420,8 +420,8 @@ describe("hm memory:edit", () => {
       autoMemory({
         summary: "Merge requests are merged with PUT on the merge endpoint, never PATCH",
         status: "active",
-        triggerSignature: { tool: "bash", target: "command", pattern_kind: "substring", pattern: "patch-web-server" },
-        signatureKey: "bash|command|substring|patch-web-server",
+        triggerSignature: { tool: "bash", target: "command", pattern_kind: "substring", pattern: "proxy-web-server" },
+        signatureKey: "bash|command|substring|proxy-web-server",
         relevantTools: ["bash", "edit"],
         signaturePrecision: "noun",
         sideEffect: "write",
@@ -432,7 +432,7 @@ describe("hm memory:edit", () => {
 
     const edited = await runHm(project, ["memory:edit", id.slice(0, 8), "--signature", NARROW_SPEC], clockOptions());
     expect(edited.code).toBe(0);
-    expect(edited.stdout).toContain(`edit: ${id.slice(0, 8)} signature bash:command:substring:patch-web-server → ${NARROW_SPEC}`);
+    expect(edited.stdout).toContain(`edit: ${id.slice(0, 8)} signature bash:command:substring:proxy-web-server → ${NARROW_SPEC}`);
     expect(edited.stdout).toContain("authority auto → human (ttl cleared)");
     expect(edited.stdout).toContain("hm memory:why --tool bash");
 

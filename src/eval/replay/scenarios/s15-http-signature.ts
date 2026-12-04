@@ -2,7 +2,7 @@
  * s15 — (0.6.0-rc.4 §1.1 / §1.2) an HTTP mistake learned with a method + path regex. Session A: `curl -X PUT …/merge_requests/12/merge`
  * fails (405) and a POST to the merge-train endpoint fixes it; the recorded output carries the regex
  * `-X PUT .*merge_requests/[0-9]+/merge` (V13 finds it on the failing line → created, mistake_exact, silent-write soft_deny)
- * and a second fact whose substring `patch-web-server` comes from the lesson text only (V13 rejects it: signature_unsupported).
+ * and a second fact whose substring `proxy-web-server` comes from the lesson text only (V13 rejects it: signature_unsupported).
  * Session B: the regex fires on the same call shape with another iid and not on a GET of the merge request.
  */
 

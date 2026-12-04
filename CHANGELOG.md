@@ -4,7 +4,7 @@ All notable changes to `harness-memory`. The format follows [Keep a Changelog](h
 
 ## 0.6.0-rc.4 — unreleased
 
-Precision under full autonomy. The author's 2026-12-01 review of the 17-day dogfood run kept `autonomy_level: full` and asked for fewer wrong fires and fewer wrong activations: substring signatures (`patch-web-server`, `scenarios`) firing on every call that mentions the word (184 `advise` fires over 137 episodes, zero overrides), `before_model` picking rows on function words (`do` → `docs`, `a` → `alias`), one exit-127 retry extracted as a lesson, 48 active correction rows of which 21 never fired, and an install manifest still at rc.1 while the package was rc.2 (so the machine still ran `standard`). Design and numbers: [docs/redesign/precision-0.6.0-rc.4.md](docs/redesign/precision-0.6.0-rc.4.md).
+Precision under full autonomy. The author's 2026-12-01 review of the 17-day dogfood run kept `autonomy_level: full` and asked for fewer wrong fires and fewer wrong activations: substring signatures (`proxy-web-server`, `scenarios`) firing on every call that mentions the word (184 `advise` fires over 137 episodes, zero overrides), `before_model` picking rows on function words (`do` → `docs`, `a` → `alias`), one exit-127 retry extracted as a lesson, 48 active correction rows of which 21 never fired, and an install manifest still at rc.1 while the package was rc.2 (so the machine still ran `standard`). Design and numbers: [docs/redesign/precision-0.6.0-rc.4.md](docs/redesign/precision-0.6.0-rc.4.md).
 
 ### Changed
 

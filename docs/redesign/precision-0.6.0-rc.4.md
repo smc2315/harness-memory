@@ -11,7 +11,7 @@ calls made in that revision. Plan: `docs/redesign/precision-0.6.0-rc.4-plan.md` 
 ## Why
 
 The review listed seven problems: (1) rules fire in the wrong places and too often (substring signatures such as
-`patch-web-server` and `merge_requests/`, a permission-like memory at `soft_deny`); (2) before_model picks memories
+`proxy-web-server` and `merge_requests/`, a permission-like memory at `soft_deny`); (2) before_model picks memories
 that do not match the question; (3) one piece of evidence activates a rule; (4) half of the active memories never
 fired and code facts go stale; (5) the review queue only grows (445 candidates, 181 proposals); (6) overlap with
 Claude Code's auto-memory (`MEMORY.md`); (7) the install manifest still says rc.1 while the package is rc.2.
@@ -35,7 +35,7 @@ Two findings frame the design:
   marker, and 6 sit in open `supersede` contests (rc.3's own figure for this dump was 154 + 17).
 - **Items 1, 2 and 4 are level-independent precision gaps**, and they would be louder under `full`:
   - 184 before_tool fires over 137 episodes, all `advise`, zero overrides. The top row fired 27 times on the substring
-    `patch-web-server` (a service name; the lesson bundles an expired-token 401 and a wrong path), another 8 times on
+    `proxy-web-server` (a service name; the lesson bundles an expired-token 401 and a wrong path), another 8 times on
     the substring `scenarios` (a common noun that occurs in none of the row's cited lines). The only `soft_deny` row is
     an auto pitfall the rc.1 ladder raised after two sessions (a correct "use https" lesson whose pattern is a full
     `http://host:port` URL).
@@ -142,7 +142,7 @@ signature is then rejected for pitfall / policy as today). The precision judgeme
 ends with, unchanged.
 
 Consequences, stated plainly: a signature can no longer be a word that appears only in the lesson text or only in the
-fix. A pattern that matches the mistaken line but is broader than the mistake (`patch-web-server` in a failing curl
+fix. A pattern that matches the mistaken line but is broader than the mistake (`proxy-web-server` in a failing curl
 line) still passes V13 — precision stays `noun` or `mistake_exact` as `signaturePrecision` judges it, and §1.4 limits
 how often such a row speaks. A regex of §1.1 passes V13 only if it matches the actual failing command, so a
 "generalised" id (`[0-9]+`) is accepted exactly when the real id was there. V12 is unchanged and still runs first. The
@@ -644,7 +644,7 @@ only reads there); `hm install --user` / `hm uninstall --user` remain the user's
    "policy", "workflow"]` (auto-memory is on for this project; set it by hand first if the detection does not apply),
    migrates to the current schema, prints the hint. Optionally shorten `ttl.convention_days` / `ttl.knowledge_days`.
 4. `hm memory:list --signature-unsupported`, then `hm memory:edit` the rows worth keeping with a narrower pattern
-   (`patch-web-server` → the `/issue/failure/` path regex) and `hm memory:demote` the rest (`scenarios`);
+   (`proxy-web-server` → the `/issue/failure/` path regex) and `hm memory:demote` the rest (`scenarios`);
    `hm memory:why --prompt "<a recent question>"` to see the recall gates at work.
 5. Let `dream` run (every 6 h): the sweep drains the backlog at 50 rows per run within the allow-list; the 146 open
    `activate_*` proposals close as expired (all 153 open proposals expire between 2026-12-10 and 2026-12-25 anyway);

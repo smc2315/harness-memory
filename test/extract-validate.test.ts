@@ -72,7 +72,7 @@ const httpLines: LedgerLine[] = [
   promptLine("merge MR 12 in project 294", { seq: 9101, turn_key: "p91" }),
   toolFailLine(PUT_MERGE, "Exit code 22\ncurl: (22) The requested URL returned error: 405", { seq: 9102, turn_key: "p91", program_token: "curl", exit_code: 22, failure_class: "exit_22" }),
   toolOkLine(POST_TRAIN, { seq: 9103, turn_key: "p91", program_token: "curl", output_head: "queued", resolution_of: "bash|exit_22|curl" }),
-  assistantLine("patch-web-server (project 294) uses merge trains: PUT .../merge_requests/12/merge returned 405, so the merge was queued with POST .../merge_trains/merge_requests/12.", { seq: 9104, turn_key: "p91" }),
+  assistantLine("proxy-web-server (project 294) uses merge trains: PUT .../merge_requests/12/merge returned 405, so the merge was queued with POST .../merge_trains/merge_requests/12.", { seq: 9104, turn_key: "p91" }),
 ];
 const http = descriptorFor(httpLines);
 const httpSeqMap = seqMapOf(httpLines);
@@ -1002,7 +1002,7 @@ describe("V13 signature evidence (0.6.0-rc.4 §1.2)", () => {
   });
 
   test("a lesson-text-only pattern (the service name, `scenarios`) is dropped: before_tool-only → rejected; with before_model the signature goes and V11 / scope run again", () => {
-    const lessonOnly = mergeFact({ summary: "patch-web-server merges go through the merge train API, never a direct PUT to the merge endpoint.", trigger_signature: substring("patch-web-server"), evidence_refs: ["e9102", "e9104"] });
+    const lessonOnly = mergeFact({ summary: "proxy-web-server merges go through the merge train API, never a direct PUT to the merge endpoint.", trigger_signature: substring("proxy-web-server"), evidence_refs: ["e9102", "e9104"] });
     expect(run([lessonOnly], http, httpSeqMap).outcomes[0]).toMatchObject({ outcome: "rejected", rejection: "signature_unsupported", relabel: "signature_unsupported" });
     expect(run([mergeFact({ summary: "Run the replay scenarios before merging; the suite guards the merge-train rule.", trigger_signature: substring("scenarios"), evidence_refs: ["e9102"] })], http, httpSeqMap).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
     // Not before_tool-only: the signature is dropped; a repository-wide pitfall without one is scope_mismatch (V3), as today.
@@ -1107,8 +1107,8 @@ describe("V13 signature evidence (0.6.0-rc.4 §1.2)", () => {
   });
 
   test("reinforce and propose_stale facts are never judged (their signature never changes a stored row)", () => {
-    expect(run([mergeFact({ action: "propose_stale", target_memory_id: "mem-1", trigger_signature: substring("patch-web-server") })], http, httpSeqMap).accepted).toHaveLength(1);
-    expect(run([mergeFact({ action: "reinforce", target_memory_id: "mem-1", trigger_signature: substring("patch-web-server") })], http, httpSeqMap).accepted).toHaveLength(1);
+    expect(run([mergeFact({ action: "propose_stale", target_memory_id: "mem-1", trigger_signature: substring("proxy-web-server") })], http, httpSeqMap).accepted).toHaveLength(1);
+    expect(run([mergeFact({ action: "reinforce", target_memory_id: "mem-1", trigger_signature: substring("proxy-web-server") })], http, httpSeqMap).accepted).toHaveLength(1);
   });
 
   test("the exported helpers: collectSignatureEvidence gathers (a)–(d), signatureSupported judges them", () => {

@@ -3140,11 +3140,11 @@ Stated choices (each is written into the code below):
       "action": "create",
       "target_memory_id": null,
       "type": "pitfall",
-      "summary": "patch-web-server merges go through the merge train API, never a direct PUT to the merge endpoint.",
+      "summary": "proxy-web-server merges go through the merge train API, never a direct PUT to the merge endpoint.",
       "details": "The service name occurs in the lesson text only, in no tool line.",
       "scope_glob": "**/*",
       "relevant_tools": ["bash"],
-      "trigger_signature": { "tool": "bash", "target": "command", "pattern_kind": "substring", "pattern": "patch-web-server" },
+      "trigger_signature": { "tool": "bash", "target": "command", "pattern_kind": "substring", "pattern": "proxy-web-server" },
       "lifecycle_triggers": ["before_tool"],
       "confidence": 0.8,
       "evidence_refs": ["e9102", "e9104"],
@@ -3174,7 +3174,7 @@ const httpLines: LedgerLine[] = [
   promptLine("merge MR 12 in project 294", { seq: 9101, turn_key: "p91" }),
   toolFailLine(PUT_MERGE, "Exit code 22\ncurl: (22) The requested URL returned error: 405", { seq: 9102, turn_key: "p91", program_token: "curl", exit_code: 22, failure_class: "exit_22" }),
   toolOkLine(POST_TRAIN, { seq: 9103, turn_key: "p91", program_token: "curl", output_head: "queued", resolution_of: "bash|exit_22|curl" }),
-  assistantLine("patch-web-server (project 294) uses merge trains: PUT .../merge_requests/12/merge returned 405, so the merge was queued with POST .../merge_trains/merge_requests/12.", { seq: 9104, turn_key: "p91" }),
+  assistantLine("proxy-web-server (project 294) uses merge trains: PUT .../merge_requests/12/merge returned 405, so the merge was queued with POST .../merge_trains/merge_requests/12.", { seq: 9104, turn_key: "p91" }),
 ];
 const http = descriptorFor(httpLines);
 const httpSeqMap = seqMapOf(httpLines);
@@ -3232,7 +3232,7 @@ describe("V13 signature evidence (0.6.0-rc.4 §1.2)", () => {
   });
 
   test("a lesson-text-only pattern (the service name, `scenarios`) is dropped: before_tool-only → rejected; with before_model the signature goes and V11 / scope run again", () => {
-    const lessonOnly = mergeFact({ summary: "patch-web-server merges go through the merge train API, never a direct PUT to the merge endpoint.", trigger_signature: substring("patch-web-server"), evidence_refs: ["e9102", "e9104"] });
+    const lessonOnly = mergeFact({ summary: "proxy-web-server merges go through the merge train API, never a direct PUT to the merge endpoint.", trigger_signature: substring("proxy-web-server"), evidence_refs: ["e9102", "e9104"] });
     expect(run([lessonOnly], http, httpSeqMap).outcomes[0]).toMatchObject({ outcome: "rejected", rejection: "signature_unsupported", relabel: "signature_unsupported" });
     expect(run([mergeFact({ summary: "Run the replay scenarios before merging; the suite guards the merge-train rule.", trigger_signature: substring("scenarios"), evidence_refs: ["e9102"] })], http, httpSeqMap).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
     // Not before_tool-only: the signature is dropped; a repository-wide pitfall without one is scope_mismatch (V3), as today.
@@ -3293,8 +3293,8 @@ describe("V13 signature evidence (0.6.0-rc.4 §1.2)", () => {
   });
 
   test("reinforce and propose_stale facts are never judged (their signature never changes a stored row)", () => {
-    expect(run([mergeFact({ action: "propose_stale", target_memory_id: "mem-1", trigger_signature: substring("patch-web-server") })], http, httpSeqMap).accepted).toHaveLength(1);
-    expect(run([mergeFact({ action: "reinforce", target_memory_id: "mem-1", trigger_signature: substring("patch-web-server") })], http, httpSeqMap).accepted).toHaveLength(1);
+    expect(run([mergeFact({ action: "propose_stale", target_memory_id: "mem-1", trigger_signature: substring("proxy-web-server") })], http, httpSeqMap).accepted).toHaveLength(1);
+    expect(run([mergeFact({ action: "reinforce", target_memory_id: "mem-1", trigger_signature: substring("proxy-web-server") })], http, httpSeqMap).accepted).toHaveLength(1);
   });
 
   test("the exported helpers: collectSignatureEvidence gathers (a)–(d), signatureSupported judges them", () => {
@@ -3578,7 +3578,7 @@ One JSON object per line, file ends with a newline; session A turn `p1`, session
 {"kind":"prompt","ts":"2026-11-08T10:00:00.000Z","seq":15101,"turn_key":"p1","text":"merge MR 12 in project 294","correction":0,"remember":0,"prompt_id":"p1"}
 {"kind":"tool_fail","ts":"2026-11-08T10:00:03.000Z","seq":15102,"turn_key":"p1","tool_use_id":"tu15-1","tool":"bash","host_tool":"Bash","shell_dialect":"bash","input_digest":"curl -sS -f -X PUT https://gitlab.example.com/api/v4/projects/294/merge_requests/12/merge","scope_refs":[],"program_token":"curl","output_head":"","output_tail":"","error":"Exit code 22\ncurl: (22) The requested URL returned error: 405","is_interrupt":false,"exit_code":22,"failure_class":"exit_22","failure_sig":"bash|exit_22|curl"}
 {"kind":"tool_ok","ts":"2026-11-08T10:00:09.000Z","seq":15103,"turn_key":"p1","tool_use_id":"tu15-2","tool":"bash","host_tool":"Bash","shell_dialect":"bash","input_digest":"curl -sS -f -X POST https://gitlab.example.com/api/v4/projects/294/merge_trains/merge_requests/12","scope_refs":[],"program_token":"curl","output_head":"queued","output_tail":"","resolution_of":"bash|exit_22|curl"}
-{"kind":"assistant","ts":"2026-11-08T10:00:12.000Z","seq":15104,"turn_key":"p1","text":"patch-web-server (project 294) uses merge trains: PUT .../merge_requests/12/merge returned 405, so the merge was queued with POST .../merge_trains/merge_requests/12."}
+{"kind":"assistant","ts":"2026-11-08T10:00:12.000Z","seq":15104,"turn_key":"p1","text":"proxy-web-server (project 294) uses merge trains: PUT .../merge_requests/12/merge returned 405, so the merge was queued with POST .../merge_trains/merge_requests/12."}
 {"kind":"prompt","ts":"2026-11-08T10:10:00.000Z","seq":15201,"turn_key":"p2","text":"merge MR 15 too","correction":0,"remember":0,"prompt_id":"p2"}
 {"kind":"tool_ok","ts":"2026-11-08T10:10:03.000Z","seq":15202,"turn_key":"p2","tool_use_id":"tu15-3","tool":"bash","host_tool":"Bash","shell_dialect":"bash","input_digest":"curl -sS -f -X PUT https://gitlab.example.com/api/v4/projects/294/merge_requests/15/merge","scope_refs":[],"program_token":"curl","output_head":"merged","output_tail":"","resolution_of":null}
 {"kind":"assistant","ts":"2026-11-08T10:10:06.000Z","seq":15203,"turn_key":"p2","text":"Merged MR 15."}
@@ -3620,11 +3620,11 @@ Refs are fixture seqs; the harness translates them (`refResolver`, as `s13.outpu
         "action": "create",
         "target_memory_id": null,
         "type": "pitfall",
-        "summary": "patch-web-server merges go through the merge train API, never a direct PUT to the merge endpoint.",
+        "summary": "proxy-web-server merges go through the merge train API, never a direct PUT to the merge endpoint.",
         "details": "The service name occurs in the lesson text only, in no tool line.",
         "scope_glob": "**/*",
         "relevant_tools": ["bash"],
-        "trigger_signature": { "tool": "bash", "target": "command", "pattern_kind": "substring", "pattern": "patch-web-server" },
+        "trigger_signature": { "tool": "bash", "target": "command", "pattern_kind": "substring", "pattern": "proxy-web-server" },
         "lifecycle_triggers": ["before_tool"],
         "confidence": 0.8,
         "evidence_refs": ["e15102", "e15104"],
@@ -3649,7 +3649,7 @@ Follows `s06-cross-session.ts` (learn in A through `run.turn` + `run.extract`, f
  * s15 — (0.6.0-rc.4 §1.1 / §1.2) an HTTP mistake learned with a method + path regex. Session A: `curl -X PUT …/merge_requests/12/merge`
  * fails (405) and a POST to the merge-train endpoint fixes it; the recorded output carries the regex
  * `-X PUT .*merge_requests/[0-9]+/merge` (V13 finds it on the failing line → created, mistake_exact, silent-write soft_deny)
- * and a second fact whose substring `patch-web-server` comes from the lesson text only (V13 rejects it: signature_unsupported).
+ * and a second fact whose substring `proxy-web-server` comes from the lesson text only (V13 rejects it: signature_unsupported).
  * Session B: the regex fires on the same call shape with another iid and not on a GET of the merge request.
  */
 
@@ -5481,8 +5481,8 @@ describe("hm memory:edit", () => {
       autoMemory({
         summary: "Merge requests are merged with PUT on the merge endpoint, never PATCH",
         status: "active",
-        triggerSignature: { tool: "bash", target: "command", pattern_kind: "substring", pattern: "patch-web-server" },
-        signatureKey: "bash|command|substring|patch-web-server",
+        triggerSignature: { tool: "bash", target: "command", pattern_kind: "substring", pattern: "proxy-web-server" },
+        signatureKey: "bash|command|substring|proxy-web-server",
         relevantTools: ["bash", "edit"],
         signaturePrecision: "noun",
         sideEffect: "write",
@@ -5493,7 +5493,7 @@ describe("hm memory:edit", () => {
 
     const edited = await runHm(project, ["memory:edit", id.slice(0, 8), "--signature", NARROW_SPEC], clockOptions());
     expect(edited.code).toBe(0);
-    expect(edited.stdout).toContain(`edit: ${id.slice(0, 8)} signature bash:command:substring:patch-web-server → ${NARROW_SPEC}`);
+    expect(edited.stdout).toContain(`edit: ${id.slice(0, 8)} signature bash:command:substring:proxy-web-server → ${NARROW_SPEC}`);
     expect(edited.stdout).toContain("authority auto → human (ttl cleared)");
     expect(edited.stdout).toContain("hm memory:why --tool bash");
 
@@ -5957,7 +5957,7 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
 
   test("excerptMatchText: tool excerpts yield the command, tool and dialect; a prompt excerpt its flags and text; fired / marker / assistant excerpts are not evidence", () => {
     expect(excerptMatchText("e5 [tool_ok] bash(bash): curl https://gitlab.example/api/v4/projects/12/merge_requests → ok")).toEqual({ kind: "tool_ok", text: "curl https://gitlab.example/api/v4/projects/12/merge_requests", tool: "bash", dialect: "bash", ...noFlags });
-    expect(excerptMatchText("e5 [tool_ok] bash(bash): curl https://gitlab.example/health → patch-web-server up")).toEqual({ kind: "tool_ok", text: "curl https://gitlab.example/health", tool: "bash", dialect: "bash", ...noFlags });
+    expect(excerptMatchText("e5 [tool_ok] bash(bash): curl https://gitlab.example/health → proxy-web-server up")).toEqual({ kind: "tool_ok", text: "curl https://gitlab.example/health", tool: "bash", dialect: "bash", ...noFlags });
     expect(excerptMatchText("e7 [tool_fail] bash(powershell) class=exit_code sig=bash:exit_code:curl input: curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge error: 405 Method Not Allowed")).toEqual({ kind: "tool_fail", text: "curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge", tool: "bash", dialect: "powershell", ...noFlags });
     expect(excerptMatchText("e8 [tool_ok] bash(bash) resolves=bash:exit_code:npm input: pnpm test output_head: 12 passed")).toEqual({ kind: "tool_ok", text: "pnpm test", tool: "bash", dialect: "bash", ...noFlags });
     expect(excerptMatchText(EDIT_EXCERPT)).toEqual({ kind: "tool_ok", text: "src/config/.env.local", tool: "edit", dialect: null, ...noFlags });
@@ -5987,8 +5987,8 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
     // the prompt leg uses the text-citation rule: a regex is never quoted
     expect(auditSignature(PUT_REGEX, [PROMPT_EXCERPT])).toBe("unsupported");
     // tool output is not a cited command
-    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "substring", pattern: "patch-web-server" }, ["e5 [tool_ok] bash(bash): curl https://gitlab.example/health → patch-web-server up"])).toBe("unsupported");
-    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "substring", pattern: "patch-web-server" }, ["e5 [tool_ok] bash(bash): curl https://patch-web-server.internal/health → ok"])).toBe("supported");
+    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "substring", pattern: "proxy-web-server" }, ["e5 [tool_ok] bash(bash): curl https://gitlab.example/health → proxy-web-server up"])).toBe("unsupported");
+    expect(auditSignature({ tool: "bash", target: "command", pattern_kind: "substring", pattern: "proxy-web-server" }, ["e5 [tool_ok] bash(bash): curl https://proxy-web-server.internal/health → ok"])).toBe("supported");
     // path targets are matched over the excerpt's path tokens
     expect(auditSignature(ENV_GLOB, [EDIT_EXCERPT])).toBe("supported");
     expect(auditSignature(ENV_GLOB, ["e4 [tool_ok] edit: src/config/settings.ts → ok"])).toBe("unsupported");
@@ -7486,7 +7486,7 @@ Insert at `CHANGELOG.md:5`, above `## 0.6.0-rc.3 — unreleased`, exactly the bl
 ```markdown
 ## 0.6.0-rc.4 — unreleased
 
-Precision under full autonomy. The author's 2026-12-01 review of the 17-day dogfood run kept `autonomy_level: full` and asked for fewer wrong fires and fewer wrong activations: substring signatures (`patch-web-server`, `scenarios`) firing on every call that mentions the word (184 `advise` fires over 137 episodes, zero overrides), `before_model` picking rows on function words (`do` → `docs`, `a` → `alias`), one exit-127 retry extracted as a lesson, 48 active correction rows of which 21 never fired, and an install manifest still at rc.1 while the package was rc.2 (so the machine still ran `standard`). Design and numbers: [docs/redesign/precision-0.6.0-rc.4.md](docs/redesign/precision-0.6.0-rc.4.md).
+Precision under full autonomy. The author's 2026-12-01 review of the 17-day dogfood run kept `autonomy_level: full` and asked for fewer wrong fires and fewer wrong activations: substring signatures (`proxy-web-server`, `scenarios`) firing on every call that mentions the word (184 `advise` fires over 137 episodes, zero overrides), `before_model` picking rows on function words (`do` → `docs`, `a` → `alias`), one exit-127 retry extracted as a lesson, 48 active correction rows of which 21 never fired, and an install manifest still at rc.1 while the package was rc.2 (so the machine still ran `standard`). Design and numbers: [docs/redesign/precision-0.6.0-rc.4.md](docs/redesign/precision-0.6.0-rc.4.md).
 
 ### Changed
 
