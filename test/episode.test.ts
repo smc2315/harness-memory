@@ -2,11 +2,12 @@ import { describe, expect, test } from "vitest";
 
 import { BARE_CORRECTION_WEIGHT, EVIDENCE_WEIGHT_CAP, EVIDENCE_WEIGHTS, computeEvidenceWeight } from "../src/core/episode-types";
 import { episodeId } from "../src/core/ids";
-import type { LedgerLine } from "../src/core/ledger-types";
+import { LEDGER_LIMITS, type LedgerLine } from "../src/core/ledger-types";
 import {
   buildEpisodeDescriptor,
   classifyFiredOutcome,
   isEligibleForExtraction,
+  normalizeDigest,
   renderContextRef,
   type BuildEpisodeInput,
 } from "../src/dream/episode";
@@ -176,6 +177,9 @@ describe("buildEpisodeDescriptor", () => {
     ]);
     expect(twice.failure_signatures).toHaveLength(1);
     expect(twice.failure_signatures[0]).toMatchObject({ failed_seq: 2, resolved_seq: 4 });
+    // the second `npm test` failure is a tool line between the first failure and the success: not a transient retry.
+    expect(twice.failure_signatures[0]).not.toHaveProperty("transient");
+    expect(twice.evidence_weight).toBe(2);
 
     const regression = build([
       promptLine("x", { seq: 1 }),
@@ -183,11 +187,88 @@ describe("buildEpisodeDescriptor", () => {
       toolOkLine("npm test", { seq: 3, program_token: "pm test" }),
       toolFailLine("npm test", "Exit code 1", { seq: 4, program_token: "pm test", failure_class: "exit_1" }),
     ]);
-    expect(regression.failure_signatures.map((entry) => [entry.failed_seq, entry.resolved_seq])).toEqual([
-      [2, 3],
-      [4, null],
+    // rc.4 §4.1: the identical `npm test` succeeding right after its failure is a transient retry (entry marked, weight 0);
+    // the failure that follows is a new, open entry (1). Today's 3 becomes 1 — the pinned transient case.
+    expect(regression.failure_signatures.map((entry) => [entry.failed_seq, entry.resolved_seq, entry.transient === true])).toEqual([
+      [2, 3, true],
+      [4, null, false],
     ]);
-    expect(regression.evidence_weight).toBe(3);
+    expect(regression.flags).toEqual({ failure: 1, resolution: 1, transient_retry: 1 });
+    expect(regression.evidence_weight).toBe(1);
+  });
+
+  test("rc.4 §4.1: the unchanged command succeeding right after its failure is a transient retry (weight 0); a manager switch, a tool line between or a clipped digest is not", () => {
+    const fail = (digest: string, seq: number) => toolFailLine(digest, "Exit code 127\nbash: npm: command not found", { seq, program_token: "pm test", failure_class: "exit_127" });
+
+    // s02: npm test → pnpm test is a real fix, not a retry — weight 2 kept, no mark.
+    const s02 = build(turnLines("s02-fail-then-resolve.jsonl", "p2"));
+    expect(s02.failure_signatures[0]).not.toHaveProperty("transient");
+    expect(s02.flags).toEqual({ failure: 1, resolution: 1 });
+    expect(s02.evidence_weight).toBe(2);
+
+    // prompt / fired lines between do not block: "try again" is still a retry, and the PreToolUse hook fires before the retry runs.
+    const retried = build([
+      promptLine("run it", { seq: 1 }),
+      fail("npm test", 2),
+      promptLine("try again", { seq: 3 }),
+      firedLine(["mem-a"], { seq: 4, enforcement: "advise", decision: "none" }),
+      toolOkLine("npm test", { seq: 5, program_token: "pm test", resolution_of: "bash|exit_127|pm test" }),
+    ]);
+    expect(retried.failure_signatures).toEqual([
+      { sig: "bash|exit_127|pm test", class: "exit_127", tool: "bash", scope_ref: null, program_token: "pm test", failed_seq: 2, resolved_seq: 5, transient: true },
+    ]);
+    expect(retried.flags).toEqual({ failure: 1, resolution: 1, transient_retry: 1 });
+    expect(retried.evidence_weight).toBe(0);
+    expect(isEligibleForExtraction(retried)).toEqual({ eligible: false, reason: "no_signal" });
+
+    // a tool_ok for another command between blocks the mark: something was done before the retry.
+    const investigated = build([
+      promptLine("run it", { seq: 1 }),
+      fail("npm test", 2),
+      toolOkLine("ls", { seq: 3, program_token: "ls" }),
+      toolOkLine("npm test", { seq: 4, program_token: "pm test", resolution_of: "bash|exit_127|pm test" }),
+    ]);
+    expect(investigated.failure_signatures[0]).toMatchObject({ failed_seq: 2, resolved_seq: 4 });
+    expect(investigated.failure_signatures[0]).not.toHaveProperty("transient");
+    expect(investigated.flags).toEqual({ failure: 1, resolution: 1 });
+    expect(investigated.evidence_weight).toBe(2);
+
+    // a digest of exactly LEDGER_LIMITS.input_digest chars was clipped by the ledger and is never judged identical.
+    const clipped = `npm test -- ${"a".repeat(LEDGER_LIMITS.input_digest - 12)}`;
+    expect(clipped).toHaveLength(LEDGER_LIMITS.input_digest);
+    const long = build([promptLine("run it", { seq: 1 }), fail(clipped, 2), toolOkLine(clipped, { seq: 3, program_token: "pm test", resolution_of: "bash|exit_127|pm test" })]);
+    expect(long.failure_signatures[0]).not.toHaveProperty("transient");
+    expect(long.evidence_weight).toBe(2);
+
+    // whitespace-only differences are the same command.
+    const spaced = build([promptLine("run it", { seq: 1 }), fail("npm   test", 2), toolOkLine(" npm test\n", { seq: 3, program_token: "pm test", resolution_of: "bash|exit_127|pm test" })]);
+    expect(spaced.failure_signatures[0]).toMatchObject({ transient: true });
+    expect(spaced.evidence_weight).toBe(0);
+    expect(normalizeDigest("  npm   test\n")).toBe("npm test");
+  });
+
+  test("rc.4 §4.1 (review focus 2): a failure / success pair whose input_digest is empty on both lines is never transient", () => {
+    // A tool the ledger renders no digest for: the two digests are "identical" but say nothing — today's weight stays.
+    const empty = build([
+      promptLine("run the agent", { seq: 1 }),
+      toolFailLine("", "agent run failed", { seq: 2, tool: "task", host_tool: "Task", shell_dialect: null }),
+      toolOkLine("", { seq: 3, tool: "task", host_tool: "Task", shell_dialect: null, resolution_of: "task|other|" }),
+    ]);
+    expect(empty.failure_signatures).toEqual([
+      { sig: "task|other|", class: "other", tool: "task", scope_ref: null, program_token: null, failed_seq: 2, resolved_seq: 3 },
+    ]);
+    expect(empty.flags).toEqual({ failure: 1, resolution: 1 });
+    expect(empty.evidence_weight).toBe(2);
+    expect(isEligibleForExtraction(empty)).toEqual({ eligible: true, reason: "evidence" });
+    // whitespace-only digests are empty after normalization and are judged the same way.
+    const blank = build([
+      promptLine("run the agent", { seq: 1 }),
+      toolFailLine("   ", "agent run failed", { seq: 2, tool: "task", host_tool: "Task", shell_dialect: null }),
+      toolOkLine(" \n", { seq: 3, tool: "task", host_tool: "Task", shell_dialect: null, resolution_of: "task|other|" }),
+    ]);
+    expect(blank.failure_signatures[0]).not.toHaveProperty("transient");
+    expect(blank.evidence_weight).toBe(2);
+    expect(normalizeDigest(" \n")).toBe("");
   });
 
   test("ledgerRef override for import episodes", () => {
@@ -211,6 +292,13 @@ describe("computeEvidenceWeight (rc.2 §5)", () => {
     expect(computeEvidenceWeight({ remember: 1 }, [{ resolved_seq: null }], { correctionReferencesPreviousTurn: true })).toBe(4);
     expect(computeEvidenceWeight({ correction: 1, remember: 1 }, [{ resolved_seq: 5 }])).toBe(6);
     expect(computeEvidenceWeight({ correction: 1, remember: 1 }, [{ resolved_seq: 5 }], { correctionReferencesPreviousTurn: true })).toBe(7);
+  });
+
+  test("rc.4 §4.1: a transient entry adds 0 — neither the 2 of a resolution nor the 1 of an open failure", () => {
+    expect(computeEvidenceWeight({ failure: 1, resolution: 1, transient_retry: 1 }, [{ resolved_seq: 3, transient: true }])).toBe(0);
+    expect(computeEvidenceWeight({ failure: 1, resolution: 1 }, [{ resolved_seq: 3 }])).toBe(2);
+    expect(computeEvidenceWeight({ failure: 1, resolution: 1, transient_retry: 1 }, [{ resolved_seq: 3, transient: true }, { resolved_seq: null }])).toBe(1);
+    expect(computeEvidenceWeight({ correction: 1, failure: 1, resolution: 1, transient_retry: 1 }, [{ resolved_seq: 3, transient: true }])).toBe(BARE_CORRECTION_WEIGHT);
   });
 });
 

@@ -13,7 +13,7 @@ import {
   type FiredEntry,
 } from "../core/episode-types";
 import { episodeId } from "../core/ids";
-import type { AssistantLine, FiredLine, LedgerLine, PromptLine, ToolFailLine, ToolOkLine } from "../core/ledger-types";
+import { LEDGER_LIMITS, type AssistantLine, type FiredLine, type LedgerLine, type PromptLine, type ToolFailLine, type ToolOkLine } from "../core/ledger-types";
 import { detectCorrection as detectCorrectionText, detectDecisionMarker, detectRemember } from "../core/signals";
 import type { CanonicalTool, CloseReason, FiredOutcome, Host } from "../core/vocabulary";
 import { failureKeyOf } from "./ledger";
@@ -65,6 +65,23 @@ function entryKey(entry: FailureSignatureEntry): string {
 function oneLine(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+}
+
+/** rc.4 §4.1: the digest comparison of a transient retry — trimmed, inner whitespace collapsed, otherwise literal. */
+export function normalizeDigest(text: string): string {
+  return text.trim().replace(/\s+/g, " ");
+}
+
+/**
+ * rc.4 §4.1: `ok` re-ran the command of `fail` unchanged — whitespace-normalized digest equality (literal, never
+ * `canonicalizeCommand`, which would call `npm test` → `pnpm test` a retry), neither digest clipped at the ledger
+ * cap (`LEDGER_LIMITS.input_digest`: a digest of that length may have been cut), and a non-empty digest (review
+ * focus 2: two empty digests are "identical" but say nothing — such a pair keeps its ordinary weight).
+ */
+function isUnchangedRetry(fail: ToolFailLine, ok: ToolOkLine): boolean {
+  if (fail.input_digest.length >= LEDGER_LIMITS.input_digest || ok.input_digest.length >= LEDGER_LIMITS.input_digest) return false;
+  const failed = normalizeDigest(fail.input_digest);
+  return failed.length > 0 && failed === normalizeDigest(ok.input_digest);
 }
 
 /**
@@ -124,6 +141,7 @@ export function buildEpisodeDescriptor(input: BuildEpisodeInput): EpisodeDescrip
   const seenRefs = new Set<string>();
   const tools = new Set<CanonicalTool>();
   const failures: FailureSignatureEntry[] = [];
+  let previousTool: ToolLine | null = null;
 
   for (const line of lines) {
     if (line.kind === "fired") {
@@ -156,9 +174,15 @@ export function buildEpisodeDescriptor(input: BuildEpisodeInput): EpisodeDescrip
         if (entry.resolved_seq !== null) continue;
         if ((line.resolution_of !== null && line.resolution_of === entry.sig) || entryKey(entry) === key) {
           entry.resolved_seq = line.seq;
+          // §4.1: transient when the entry's tool_fail is the tool line right before this one (prompt, assistant and
+          // fired lines may lie between, no tool_ok / tool_fail) and the command is unchanged.
+          if (previousTool !== null && previousTool.kind === "tool_fail" && previousTool.seq === entry.failed_seq && isUnchangedRetry(previousTool, line)) {
+            entry.transient = true;
+          }
         }
       }
     }
+    previousTool = line;
   }
 
   const correctionFor = input.correctionFor ?? null;
@@ -170,6 +194,7 @@ export function buildEpisodeDescriptor(input: BuildEpisodeInput): EpisodeDescrip
   if (lastAssistant !== null && detectDecisionMarker(lastAssistant)) flags.decision = 1;
   if (failures.length > 0) flags.failure = 1;
   if (failures.some((entry) => entry.resolved_seq !== null)) flags.resolution = 1;
+  if (failures.some((entry) => entry.transient === true)) flags.transient_retry = 1;
 
   const fired: FiredEntry[] = [];
   lines.forEach((line, index) => {

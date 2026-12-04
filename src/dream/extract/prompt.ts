@@ -123,8 +123,16 @@ function renderToolHeader(line: ToolOkLine | ToolFailLine): string {
   return `${line.tool}${dialect}`;
 }
 
+/** rc.4 §4.1: appended to the `resolves=` header of a tool_ok that resolved a transient entry. */
+export const TRANSIENT_RETRY_NOTE = " (transient retry: same command, nothing changed between)";
+
+export interface RenderEventOptions {
+  /** `seq` of every tool_ok line that resolved a transient entry (`FailureSignatureEntry.resolved_seq` where `transient`). */
+  transientSeqs?: ReadonlySet<number>;
+}
+
 /** One rendered event: failures and resolutions in full, everything else on one summarized line. */
-export function renderEventLine(line: LedgerLine, ref: string = seqRef(line)): string {
+export function renderEventLine(line: LedgerLine, ref: string = seqRef(line), options: RenderEventOptions = {}): string {
   switch (line.kind) {
     case "prompt":
       return `${ref} [prompt] correction=${line.correction} remember=${line.remember}\n${block(line.text, EXTRACTION_LIMITS.prompt_chars)}`;
@@ -142,8 +150,9 @@ export function renderEventLine(line: LedgerLine, ref: string = seqRef(line)): s
     }
     case "tool_ok": {
       if (line.resolution_of !== null) {
+        const note = options.transientSeqs?.has(line.seq) === true ? TRANSIENT_RETRY_NOTE : "";
         const parts = [
-          `${ref} [tool_ok] ${renderToolHeader(line)} resolves=${line.resolution_of}`,
+          `${ref} [tool_ok] ${renderToolHeader(line)} resolves=${line.resolution_of}${note}`,
           `    input: ${oneLine(line.input_digest, 500)}`,
         ];
         if (line.output_head.trim().length > 0) parts.push(`    output_head:\n${block(line.output_head, OUTPUT_CHARS)}`);
@@ -226,6 +235,7 @@ function render(
   contextText: string | null,
   memories: readonly PromptMemory[]
 ): string {
+  const transientSeqs = new Set(descriptor.failure_signatures.flatMap((entry) => (entry.transient === true && entry.resolved_seq !== null ? [entry.resolved_seq] : [])));
   const sections: string[] = [];
   sections.push(
     "You are the memory extractor of a project-memory layer for coding agents. You read ONE closed episode (a single user turn: the user's prompt, tool calls, failures and the assistant's last message) and return durable, reusable knowledge about THIS repository as JSON."
@@ -244,7 +254,7 @@ function render(
     sections.push(`# Previous turn (context only — NOT citable, no event ids)\n${fenced(contextText)}`);
   }
   sections.push(
-    `# Events (cite these ids in evidence_refs)\n${fenced(kept.length === 0 ? "(none)" : kept.map((entry) => renderEventLine(entry.line, entry.ref)).join("\n"))}`
+    `# Events (cite these ids in evidence_refs)\n${fenced(kept.length === 0 ? "(none)" : kept.map((entry) => renderEventLine(entry.line, entry.ref, { transientSeqs })).join("\n"))}`
   );
   sections.push(
     `# Last assistant message\n${fenced(descriptor.last_assistant_message === null ? "(none)" : oneLine(descriptor.last_assistant_message, LAST_ASSISTANT_CHARS))}`

@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { EXTRACTION_LIMITS } from "../src/core/extraction-types";
 import type { LedgerLine } from "../src/core/ledger-types";
 import { buildEpisodeDescriptor } from "../src/dream/episode";
-import { DATA_FENCE_CLOSE, DATA_FENCE_OPEN, buildExtractionPrompt, eventIdMap, renderEventLine, type PromptMemory } from "../src/dream/extract/prompt";
+import { DATA_FENCE_CLOSE, DATA_FENCE_OPEN, TRANSIENT_RETRY_NOTE, buildExtractionPrompt, eventIdMap, renderEventLine, type PromptMemory } from "../src/dream/extract/prompt";
 import type { OffsetLedgerLine } from "../src/dream/ledger";
 import { assistantLine, loadLedgerFixture, promptLine, toolFailLine, toolOkLine } from "./helpers/ledger-fixture";
 
@@ -77,6 +77,25 @@ describe("buildExtractionPrompt (§5.4)", () => {
     expect(seqMap.get("e2")?.kind).toBe("tool_fail");
     expect(seqMap.get("e2")?.seq).toBe(2002);
     expect(prompt).not.toContain("e2002");
+  });
+
+  test("rc.4 §4.1: the resolving tool_ok of a transient entry carries the transient note; the flags line names transient_retry", () => {
+    const transient: LedgerLine[] = [
+      promptLine("run the tests", { seq: 4001, turn_key: "p40" }),
+      toolFailLine("npm test", "Exit code 127\nbash: npm: command not found", { seq: 4002, turn_key: "p40", program_token: "pm test", failure_class: "exit_127" }),
+      toolOkLine("npm test", { seq: 4003, turn_key: "p40", program_token: "pm test", resolution_of: "bash|exit_127|pm test", output_head: "Test Files  3 passed (3)" }),
+      assistantLine("The identical command worked on retry.", { seq: 4004, turn_key: "p40" }),
+    ];
+    const built = buildExtractionPrompt({ descriptor: descriptorFor(transient, "p40"), lines: transient });
+    expect(built.prompt).toContain("host: claude-code | close_reason: stop | evidence_weight: 0");
+    expect(built.prompt).toContain("flags: failure, resolution, transient_retry");
+    expect(built.prompt).toContain(`e3 [tool_ok] bash(bash) resolves=bash|exit_127|pm test${TRANSIENT_RETRY_NOTE}`);
+    expect(built.prompt).toContain("    input: npm test");
+    expect(TRANSIENT_RETRY_NOTE).toBe(" (transient retry: same command, nothing changed between)");
+    // Rendered alone (the provenance excerpt path passes no options) the header is unchanged.
+    expect(renderEventLine(transient[2]!, "e3")).toBe("e3 [tool_ok] bash(bash) resolves=bash|exit_127|pm test\n    input: npm test\n    output_head:\n    Test Files  3 passed (3)");
+    // s02's pnpm fix is not transient: no note anywhere in its prompt.
+    expect(buildExtractionPrompt({ descriptor, lines }).prompt).not.toContain("transient retry");
   });
 
   test("context lines are marked not citable and never enter the seqMap", () => {

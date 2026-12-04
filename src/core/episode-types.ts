@@ -31,6 +31,8 @@ export interface EpisodeFlags {
   decision?: 1;
   failure?: 1;
   resolution?: 1;
+  /** 0.6.0-rc.4 §4.1: at least one failure entry of the segment is a transient retry. Optional: stored queue files stay valid. */
+  transient_retry?: 1;
 }
 
 export interface FiredEntry {
@@ -51,6 +53,12 @@ export interface FailureSignatureEntry {
   failed_seq: number;
   /** seq of the tool_ok line that resolved it, or null if unresolved within the segment. */
   resolved_seq: number | null;
+  /**
+   * 0.6.0-rc.4 §4.1: the resolving tool_ok ran the unchanged command (whitespace-normalized digest equality, neither
+   * digest clipped at the ledger cap, a non-empty digest) with no tool_ok / tool_fail line between — nothing was
+   * learned. Absent otherwise (never `false`).
+   */
+  transient?: true;
 }
 
 export interface EpisodeDescriptor {
@@ -98,13 +106,14 @@ export interface EvidenceWeightOptions {
 
 export function computeEvidenceWeight(
   flags: EpisodeFlags,
-  failures: readonly Pick<FailureSignatureEntry, "resolved_seq">[],
+  failures: readonly Pick<FailureSignatureEntry, "resolved_seq" | "transient">[],
   options: EvidenceWeightOptions = {}
 ): number {
   let weight = 0;
   if (flags.correction === 1) weight += options.correctionReferencesPreviousTurn === true ? EVIDENCE_WEIGHTS.correction : BARE_CORRECTION_WEIGHT;
   if (flags.remember === 1) weight += EVIDENCE_WEIGHTS.remember;
   for (const failure of failures) {
+    if (failure.transient === true) continue; // §4.1: a transient retry teaches nothing
     weight += failure.resolved_seq === null ? EVIDENCE_WEIGHTS.failure : EVIDENCE_WEIGHTS.resolution;
   }
   return Math.min(EVIDENCE_WEIGHT_CAP, weight);
