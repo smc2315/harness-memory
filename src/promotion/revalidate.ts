@@ -1,15 +1,15 @@
 /**
  * TTL / revalidation math for authority='auto' rows (spec §5.7 step 5, §5.8 (2)(4), §6.4, §12 D4).
  *
- * - ttlDays(v) = min(ttl.max_days, ttl.convention_days · 2^v) with v = validation_count = evidence_count − 1
- * - baseTtlDays(kind) = ttl.correction_days for correction / failure_resolution, else ttl.convention_days; tierTtlDays(kind,
- *   horizon, type) is ttl.knowledge_days for decision / architecture_constraint, else baseTtlDays(kind) — both, with
+ * - ttlDays(v, ttl) = min(ttl.max_days, ttl.convention_days · 2^v) with v = validation_count = evidence_count − 1
+ * - baseTtlDays(kind, ttl) = ttl.correction_days for correction / failure_resolution, else ttl.convention_days; tierTtlDays(kind,
+ *   horizon, type, ttl) is ttl.knowledge_days for decision / architecture_constraint, else baseTtlDays(kind, ttl) — both, with
  *   trustMultiplier, live in the dependency-free src/core/ttl.ts (0.6.0-rc.4) and are re-exported here
  * - a reinforce never shrinks a TTL: ttl_expires_at = max(existing, now + max(ttlDays(v), tierTtlDays(kind, horizon, type))) —
  *   a reinforced decision / architecture_constraint row gets at least knowledge_days (0.6.0-rc.4 design §5.2)
  * - a fire extends it: ttl_expires_at = max(existing, last_fired_at + ttl.fire_extension_days)
  *   (defaults: 90 / 7 / 14)
- * - 0.6.0-rc.2 (design §2): a `task`-horizon row never gets more than TASK_HORIZON_TTL_DAYS from a reinforce or a fire
+ * - 0.6.0-rc.2 (design §2): a `task`-horizon row never gets more than ttl.task_days (default TASK_HORIZON_TTL_DAYS) from a reinforce or a fire
  *   (the ceiling decideTier gave it at activation); the TTL still never shrinks
  * - human rows carry no TTL and are never touched here.
  */

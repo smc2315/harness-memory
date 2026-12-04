@@ -16,6 +16,7 @@ export {
   enforcementDefault,
   isReachableTrigger,
   tierTtlDays,
+  typeDisabled,
   type DecideTierInput,
   type DecideTierMemory,
   type EnforcementDefaultInput,

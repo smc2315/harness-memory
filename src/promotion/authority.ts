@@ -91,6 +91,7 @@ const STRONG_IMPORT_WORDING = /\b(?:never|must not|always|do not)\b|절대|반�
  * | memory | authority | default |
  * | policy hard + signature; confirmed import rule with strong wording + signature | human | `before_tool.hard_policy` (confirm) |
  * | policy soft or no signature; import `--yes` and other imports | human | advise |
+ * | permission grant (normalizeFact relabel permission_grant, 0.6.0-rc.4 §2), whatever else holds | auto | advise |
  * | horizon `task`, whatever else holds | auto | advise (design §2: the current task's state never exceeds advise through the auto rules) |
  * | pitfall / policy + signature + V10 ok + signature_precision `mistake_exact` + side_effect `write` + knowledge_kind ∈ {correction, failure_resolution} + evidence_score ≥ 2 | auto | `before_tool.auto_enforcement_silent_write` (soft_deny by default: a mistake that succeeds silently, design §3 rule 1; `advise` turns the rule off and the row takes the next line) |
  * | pitfall + signature + knowledge_kind ∈ {correction, failure_resolution} + V10 ok | auto | `before_tool.auto_enforcement` (advise by default since A′; `soft_deny` stays selectable) |
@@ -281,6 +282,11 @@ function decideTierFull(input: DecideTierInput): TierDecision {
   return activeDecision(input.now, tierTtlDays(input.knowledgeKind, input.horizon, memory.type, input.ttl));
 }
 
+/** 0.6.0-rc.4 §4.2: the one spelling of the allow-list boundary — an omitted list means every type, `[]` disables every type. */
+export function typeDisabled(allowedTypes: readonly MemoryType[] | undefined, type: MemoryType): boolean {
+  return allowedTypes !== undefined && !allowedTypes.includes(type);
+}
+
 /**
  * §7.4 under `standard` (and its `shadow` dry run / `off`), evaluated in this order: replacement row → allow-list
  * (`type_disabled`, every level; 0.6.0-rc.4 §4.2) → policy (activate_policy proposal) → signature-less global scope
@@ -288,13 +294,13 @@ function decideTierFull(input: DecideTierInput): TierDecision {
  * confidence, evidence ≥ 2, caps → active with TTL (shadow autonomy reports `shadow`). Under `full` the replacement
  * and allow-list checks are followed by decideTierFull, the only reader of `originDecisionMarker`: this chain's bar
  * is the stored evidence_score alone (rc.3 §1.1).
- * The TTL of an active row is tierTtlDays(kind, horizon, type) under every level: with the horizon unknown that is
- * baseTtlDays(kind), exactly the pre-rc.2 number.
+ * The TTL of an active row is tierTtlDays(kind, horizon, type, ttl) under every level: with the horizon unknown that is
+ * baseTtlDays(kind, ttl) — config.ttl's number (the rc.3 constants are its defaults, 0.6.0-rc.4 §5.2).
  */
 export function decideTier(input: DecideTierInput): TierDecision {
   const { memory } = input;
   if (input.isReplacementRow) return { status: "candidate", reason: "replacement" };
-  if (input.allowedTypes !== undefined && !input.allowedTypes.includes(memory.type)) return { status: "candidate", reason: "type_disabled" };
+  if (typeDisabled(input.allowedTypes, memory.type)) return { status: "candidate", reason: "type_disabled" };
   if (input.autonomyLevel === "full") return decideTierFull(input);
   if (memory.type === "policy") return { status: "candidate", reason: "type", proposal: "activate_policy" };
   if (!memory.hasSignature && isGlobalScope(memory.scopeGlob)) return { status: "candidate", reason: "scope", proposal: "activate_global" };

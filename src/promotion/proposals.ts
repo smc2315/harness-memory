@@ -35,7 +35,7 @@ import { EpisodeRepository } from "../db/repositories/episodes";
 import { ProposalRepository, type ProposalRecord, type ProposalSupportRecord } from "../db/repositories/proposals";
 import { ProvenanceRepository } from "../db/repositories/provenance";
 import { InvalidMemoryTransitionError, MemoryRepository, type MemoryRecord } from "../memory/repository";
-import { tierTtlDays } from "./authority";
+import { tierTtlDays, typeDisabled } from "./authority";
 import { addDays, midpointIso, revalidateMemory } from "./revalidate";
 import { transitionMemory } from "./transitions";
 
@@ -341,7 +341,7 @@ export function decideProposal(db: SqlJsDatabase, input: DecideProposalInput): D
               effects.push("replacement:left_candidate(human_row)");
             } else if (actor === "auto_rule" && candidate.status === "stale" && candidate.statusReason !== "ttl_expired") {
               effects.push("replacement:left_stale");
-            } else if (actor === "auto_rule" && input.allowedTypes !== undefined && !input.allowedTypes.includes(candidate.type)) {
+            } else if (actor === "auto_rule" && typeDisabled(input.allowedTypes, candidate.type)) {
               // 0.6.0-rc.4 §4.2: an active row of a disabled type is not wanted; the contradicted target leaving is the intended state.
               effects.push("replacement:left_candidate(type_disabled)");
             } else {

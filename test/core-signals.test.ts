@@ -3,7 +3,8 @@
  * barrier between tool output / prompt text and the ledger, the extraction prompt and provenance excerpts,
  * so the table below is the contract: env-var style keys, quoted JSON keys, any-scheme URL credentials,
  * header / CLI forms and the value-shaped tokens must all go; identifiers that merely contain a keyword,
- * `$VAR` references and ordinary URLs must survive.
+ * `$VAR` references and ordinary URLs must survive; since 0.6.0-rc.4 also the permission-grant lexicon
+ * (detectPermissionGrant, §2).
  */
 
 import { describe, expect, test } from "vitest";

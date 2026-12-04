@@ -16,6 +16,7 @@ import {
   enforcementDefault,
   isReachableTrigger,
   tierTtlDays,
+  typeDisabled,
   type DecideTierInput,
   type EnforcementDefaultInput,
 } from "../src/promotion/authority";
@@ -572,6 +573,13 @@ describe("decideTier (§7.4)", () => {
         expect(decideTier(input({ allowedTypes: [], autonomyLevel: "off" }, { scopeGlob: "/abs/**" }))).toEqual(DISABLED);
         expect(decideTier(decision({ allowedTypes: [], knowledgeCapsRemaining: { day: 0 } }))).toEqual(DISABLED);
         expect(decideTier(full({ allowedTypes: [], capsRemaining: { episode: 0, day: 0 } }))).toEqual(DISABLED);
+      });
+
+      test("typeDisabled is the one spelling of the boundary (decideTier and decideProposal's replacement branch share it)", () => {
+        expect(typeDisabled(undefined, "pitfall")).toBe(false);
+        expect(typeDisabled([], "pitfall")).toBe(true);
+        expect(typeDisabled(["policy"], "pitfall")).toBe(true);
+        expect(typeDisabled(["pitfall"], "pitfall")).toBe(false);
       });
     });
   });
