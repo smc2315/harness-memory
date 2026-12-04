@@ -20,13 +20,13 @@ import { dirname, join, resolve } from "node:path";
 import { DEFAULT_CONFIG, loadConfig, mergeConfig, type HarnessConfig } from "../../core/config";
 import { EXIT_CODES } from "../../core/errors";
 import { stateDirectories, type HarnessPaths } from "../../core/paths";
-import type { AutonomyLevel, ProbeResult } from "../../core/vocabulary";
+import type { AutonomyLevel, MemoryType, ProbeResult } from "../../core/vocabulary";
 import { META_KEYS, MetaRepository } from "../../db/repositories/meta";
 import type { Store } from "../../db/store";
 import { normalizeProbe, selectProvider, writeProbeCache, type ExtractionProvider } from "../../dream/extract/providers";
 import type { CommandContext, NpmRunResult } from "../context";
 import { flagBoolean, flagString, type OptionSpecs } from "../lib/args";
-import { AUTO_MEMORY_DEFAULT_TYPES, listAutoMemoryNotes, locateAutoMemory, selectAutoMemoryNotes } from "../lib/auto-memory";
+import { AUTO_MEMORY_ACTIVATE_TYPES, AUTO_MEMORY_DEFAULT_TYPES, AUTO_MEMORY_INDEX_FILE, listAutoMemoryNotes, locateAutoMemory, selectAutoMemoryNotes } from "../lib/auto-memory";
 import { probeGuidance, readSnapshotFacts } from "../lib/diagnostics";
 import { readManifest, sha256File, writeManifest, type InstallManifest, type ManifestFile } from "../lib/manifest";
 import { formatMs, pluralize } from "../lib/output";
@@ -86,6 +86,8 @@ export interface InstallReport {
    * null otherwise.
    */
   config: { path: string; created: boolean; embeddings_enabled: boolean; autonomy_level: AutonomyLevel; autonomy_level_migrated_from: "standard" | null };
+  /** The `extraction.auto_activate_types` this run wrote because the project's auto-memory index exists and the key was absent (`autoActivateTypesMigration`); null when nothing was written. */
+  auto_activate_types_defaulted: MemoryType[] | null;
   embeddings: { requested: boolean; installed: boolean; output: string | null };
   database: { path: string; user_version: number; migrated_from: number | null; backup: string | null; snapshot_built: boolean };
   snapshot_counts: { active: number; candidates: number; unreachable: number } | null;
@@ -224,6 +226,20 @@ export function autonomyLevelMigration(configFile: string, previous: InstallMani
 }
 
 /**
+ * Design §4.2: where Claude Code's auto-memory is on, the recommended allow-list is AUTO_MEMORY_ACTIVATE_TYPES. Written only
+ * when the project's auto-memory INDEX exists (`memory/MEMORY.md` itself — `detectAutoMemory` needs only the directory) and
+ * the pre-existing config file (if any) has no `extraction.auto_activate_types` key, so an explicit value (hand-written, or
+ * the whole DEFAULT_CONFIG an earlier install wrote) is never overridden. Runs before `ensureConfigFile` writes. Returns the
+ * list to write, or null for "leave the file".
+ */
+export function autoActivateTypesMigration(configFile: string, autoMemory: InstallReport["auto_memory"]): MemoryType[] | null {
+  if (autoMemory === null || !existsSync(join(autoMemory.dir, AUTO_MEMORY_INDEX_FILE))) return null;
+  const extraction = readConfigRecord(configFile)?.extraction;
+  if (typeof extraction === "object" && extraction !== null && !Array.isArray(extraction) && "auto_activate_types" in extraction) return null;
+  return [...AUTO_MEMORY_ACTIVATE_TYPES];
+}
+
+/**
  * Adds `.claude/settings.local.json` to git's exclude file (m0-facts #17): `.git/info/exclude`, or the
  * repository's for a worktree / submodule checkout. Null when the project has no `.git`, or its pointer
  * file cannot be resolved (the caller warns).
@@ -334,7 +350,7 @@ export function renderInstallReport(report: InstallReport): string[] {
   lines.push(
     `  config      ${report.config.path}${report.config.created ? " (created)" : ""}; embeddings ${report.config.embeddings_enabled ? "enabled" : "off"}; autonomy_level ${report.config.autonomy_level}${
       migratedLevel === null ? "" : ` (a pre-rc.2 install (0.6.0-rc.1) wrote "${migratedLevel}" — set "autonomy_level": "${migratedLevel}" in config.json to keep the review gate)`
-    }`
+    }${report.auto_activate_types_defaulted === null ? "" : `; extraction.auto_activate_types defaulted to ${report.auto_activate_types_defaulted.join(", ")} (auto-memory detected)`}`
   );
   if (report.git_exclude !== null) {
     lines.push(`  git         ${GIT_EXCLUDE_LINE} ${report.git_exclude.added ? "added to" : "already in"} ${report.git_exclude.path}`);
@@ -393,6 +409,8 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
   // What the last install left behind (null on a first install): the version that wrote config.json's defaults, and
   // what that run created, so a re-run's manifest keeps the record uninstall needs. Read before anything is rewritten.
   const previous = readManifest(ctx.paths.manifest);
+  // Read-only look under the host's config directory: drives the §4.2 allow-list default below and the import hint in the report.
+  const autoMemory = detectAutoMemory(ctx);
 
   // 1 directories (+ .gitignore) + config
   for (const dir of stateDirectories(ctx.paths)) mkdirSync(dir, { recursive: true });
@@ -417,6 +435,8 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
   }
   const autonomyMigratedFrom = autonomyLevelMigration(ctx.paths.config, previous);
   if (autonomyMigratedFrom !== null) configPatch = { ...(configPatch ?? {}), autonomy_level: "full" satisfies AutonomyLevel };
+  const autoActivateDefault = autoActivateTypesMigration(ctx.paths.config, autoMemory);
+  if (autoActivateDefault !== null) configPatch = { ...(configPatch ?? {}), extraction: { auto_activate_types: autoActivateDefault } };
   const configFile = ensureConfigFile(ctx.paths, configPatch);
   const config = loadConfig(ctx.paths.config);
 
@@ -516,13 +536,14 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
       autonomy_level: config.autonomy_level,
       autonomy_level_migrated_from: autonomyMigratedFrom,
     },
+    auto_activate_types_defaulted: autoActivateDefault,
     embeddings,
     database: { path: ctx.paths.db, user_version: database.userVersion, migrated_from: database.migratedFrom, backup: database.backup, snapshot_built: database.snapshotBuilt },
     snapshot_counts:
       snapshotFacts.counts === null ? null : { active: snapshotFacts.counts.active, candidates: snapshotFacts.counts.candidates, unreachable: snapshotFacts.counts.unreachable },
     git_exclude: gitExclude,
     git_ignore: gitIgnore,
-    auto_memory: detectAutoMemory(ctx),
+    auto_memory: autoMemory,
     manifest: ctx.paths.manifest,
     probe,
     self_test: selfTest,

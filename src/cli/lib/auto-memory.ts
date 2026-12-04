@@ -43,6 +43,7 @@ import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 
+import type { MemoryType } from "../../core/vocabulary";
 import { bulletHash, IMPORT_MIN_BULLET_CHARS, parseImportBullets, type ImportBullet } from "./import-file";
 import { claudeConfigDir } from "./paths";
 
@@ -55,6 +56,12 @@ export const AUTO_MEMORY_NOTE_TYPES = ["user", "feedback", "project", "reference
 export type AutoMemoryNoteType = (typeof AUTO_MEMORY_NOTE_TYPES)[number];
 /** Types imported without `--include-project`. */
 export const AUTO_MEMORY_DEFAULT_TYPES: readonly string[] = ["feedback"];
+/**
+ * `extraction.auto_activate_types` that `hm install` writes when this project's auto-memory index (`memory/MEMORY.md`) exists
+ * and the key is absent (design §4.2): harness-memory keeps the enforcing and procedural rows; MEMORY.md keeps the decisions
+ * and architecture notes the user already reads.
+ */
+export const AUTO_MEMORY_ACTIVATE_TYPES: readonly MemoryType[] = ["pitfall", "policy", "workflow"];
 /** A body without rule bullets becomes one bullet from a paragraph, clipped to this many characters. */
 export const AUTO_MEMORY_PARAGRAPH_MAX_CHARS = 300;
 /** Topic files larger than this are skipped (a note is a page, not a transcript). */
