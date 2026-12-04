@@ -3,7 +3,7 @@
  * (spec §9.3, §9.4 F3, §6.2, §11) against a temp `.harness-memory` created through the Store.
  */
 
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import type { ExtractDryRunReport } from "../src/cli/commands/extract";
@@ -435,5 +435,48 @@ describe("hm memory:why", () => {
     expect(report.tail.fired_keys).toEqual([`${pitfallId}|bash`]);
     expect(report.decision.decision).toBe("none");
     expect(report.decision.suppressed.find((entry) => entry.id === pitfallId)?.kind).toBe("already_fired");
+  });
+
+  test("--session derives recently_fired from a fired line of an earlier turn (rc.4 §1.4 advise cooldown)", async () => {
+    let pitfallId = "";
+    await seedProject(project, (db) => {
+      pitfallId = new MemoryRepository(db, { clock: () => CLI_NOW }).create(
+        autoMemory({
+          summary: "Rebase onto origin/main before opening the merge request",
+          status: "active",
+          enforcement: "advise",
+          triggerSignature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git rebase" },
+          signatureKey: "bash|command|cmd|git rebase",
+          relevantTools: ["bash"],
+        })
+      ).id;
+    });
+    const file = ledgerFile(project.paths, "claude-code", SESSION_KEY);
+    appendLedgerLine(file, promptLine("rebase the branch", { turn_key: "t1", seq: 1 }));
+    appendLedgerLine(file, {
+      kind: "fired",
+      ts: "2026-11-08T11:00:00.000Z", // one hour before CLI_NOW
+      seq: 2,
+      turn_key: "t1",
+      memory_ids: [pitfallId],
+      rule_codes: [],
+      tool: "bash",
+      target_digest: "git rebase origin/main",
+      delivery: "with_result",
+      decision: "none",
+      enforcement: "advise",
+      signature_keys: ["bash|command|cmd|git rebase"],
+    });
+    const closedTurnEnd = statSync(file).size;
+    appendLedgerLine(file, promptLine("rebase again", { turn_key: "t2", seq: 3 }));
+    writeSessionState(stateFile(project.paths, "claude-code", SESSION_KEY), { ...createSessionState("claude-code", SESSION_ID, SESSION_KEY, CLI_NOW), turn_key: "t2", turn_start_offset: closedTurnEnd });
+
+    const report = (await runHm(project, ["memory:why", "--tool", "Bash", "--target", "git rebase origin/main", "--session", SESSION_KEY, "--json"], clockOptions())).json<MemoryWhyReport>();
+    expect(report.tail.fired_keys).toEqual([]);
+    expect(report.decision.activated.map((item) => item.id)).toEqual([]);
+    expect(report.decision.suppressed.find((entry) => entry.id === pitfallId)).toEqual({ id: pitfallId, kind: "recently_fired", reason: "fired at 2026-11-08T11:00:00.000Z; repeats after 4 h" });
+
+    const text = await runHm(project, ["memory:why", "--tool", "Bash", "--target", "git rebase origin/main", "--session", SESSION_KEY], clockOptions());
+    expect(text.stdout).toContain("recently_fired");
   });
 });

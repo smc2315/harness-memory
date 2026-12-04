@@ -42,7 +42,7 @@ function load(memories: SnapshotMemory[], rules = [] as ReturnType<typeof fixtur
   return { snapshot, compiled: compileSnapshotRegexes(memories), stale: false, byId: new Map(memories.map((memory) => [memory.id, memory])) };
 }
 
-const emptyTail = { firedKeys: new Set<string>(), lastScopeRef: null as string | null };
+const emptyTail = { firedKeys: new Set<string>(), lastScopeRef: null as string | null, recentFires: new Map<string, string>() };
 
 function bashInput(command: string, overrides: Partial<BeforeToolInput> = {}): BeforeToolInput {
   return { canonical: "bash", dialect: "bash", targetKind: "command", target: command, scopeRefs: [], permissionMode: "default", ...overrides };
@@ -66,7 +66,7 @@ describe("decideBeforeTool", () => {
     expect(withRefs.suppressed).toContainEqual(expect.objectContaining({ id: "narrow-sig", kind: "scope_mismatch" }));
 
     // lastScopeRef inside the scope adds the +0.25 bonus but never suppresses.
-    const bonus = decideBeforeTool({ loaded, tailState: { firedKeys: new Set(), lastScopeRef: "src/db/store.ts" }, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    const bonus = decideBeforeTool({ loaded, tailState: { firedKeys: new Set(), lastScopeRef: "src/db/store.ts", recentFires: new Map<string, string>() }, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
     const plain = decideBeforeTool({ loaded, tailState: emptyTail, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
     expect(bonus.activated[0]!.score).toBeCloseTo(plain.activated[0]!.score + 0.25, 6);
   });
@@ -116,14 +116,78 @@ describe("decideBeforeTool", () => {
     const soft = fixtureMemory({ id: "soft-1", enforcement: "soft_deny", signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "rm -rf" } });
     const confirm = fixtureMemory({ id: "confirm-1", type: "policy", authority: "human", enforcement: "confirm", signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "rm -rf" } });
     const loaded = load([deny, soft, confirm]);
-    const fired = { firedKeys: new Set(["deny-1|bash", "soft-1|bash", "confirm-1|bash"]), lastScopeRef: null };
+    const fired = { firedKeys: new Set(["deny-1|bash", "soft-1|bash", "confirm-1|bash"]), lastScopeRef: null, recentFires: new Map<string, string>() };
     const decision = decideBeforeTool({ loaded, tailState: fired, input: bashInput("rm -rf dist"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
     expect(decision.activated.map((item) => item.id)).toEqual(["deny-1"]);
     expect(decision.suppressed.filter((entry) => entry.kind === "already_fired").map((entry) => entry.id).sort()).toEqual(["confirm-1", "soft-1"]);
 
     // Same memory, different tool → not excluded.
-    const otherTool = decideBeforeTool({ loaded, tailState: { firedKeys: new Set(["soft-1|edit"]), lastScopeRef: null }, input: bashInput("rm -rf dist"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    const otherTool = decideBeforeTool({ loaded, tailState: { firedKeys: new Set(["soft-1|edit"]), lastScopeRef: null, recentFires: new Map<string, string>() }, input: bashInput("rm -rf dist"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
     expect(otherTool.activated.map((item) => item.id)).toContain("soft-1");
+  });
+
+  test("advise cooldown (rc.4 §1.4): an auto advise row fired within before_tool.advise_repeat_hours is suppressed recently_fired; soft_deny, human, a 0 window and an unparsable ts are not", () => {
+    const signature = { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "pm test" } as const;
+    const autoAdvise = fixtureMemory({ id: "cool-auto", signature });
+    const autoSoft = fixtureMemory({ id: "cool-soft", signature, enforcement: "soft_deny" });
+    const humanAdvise = fixtureMemory({ id: "cool-human", type: "workflow", authority: "human", enforcement: "advise", signature });
+    const loaded = load([autoAdvise, autoSoft, humanAdvise]);
+    const threeHoursAgo = "2026-11-08T09:00:00.000Z"; // FIXTURE_NOW is 2026-11-08T12:00:00.000Z
+    const tail = (ts: string) => ({ firedKeys: new Set<string>(), lastScopeRef: null, recentFires: new Map([["cool-auto", ts], ["cool-soft", ts], ["cool-human", ts]]) });
+    const ids = (decision: ReturnType<typeof decideBeforeTool>) => decision.activated.map((item) => item.id).sort();
+    const cooledEntries = (decision: ReturnType<typeof decideBeforeTool>) => decision.suppressed.filter((entry) => entry.kind === "recently_fired");
+
+    const cooled = decideBeforeTool({ loaded, tailState: tail(threeHoursAgo), input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(ids(cooled)).toEqual(["cool-human", "cool-soft"]);
+    expect(cooledEntries(cooled)).toEqual([{ id: "cool-auto", kind: "recently_fired", reason: `fired at ${threeHoursAgo}; repeats after 4 h` }]);
+    expect([...(cooled.fired?.memory_ids ?? [])].sort()).toEqual(["cool-human", "cool-soft"]);
+
+    // Exactly at the window edge the row is delivered again (`now - last < hours * 3_600_000`).
+    const edge = decideBeforeTool({ loaded, tailState: tail("2026-11-08T08:00:00.000Z"), input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(ids(edge)).toEqual(["cool-auto", "cool-human", "cool-soft"]);
+    expect(cooledEntries(edge)).toEqual([]);
+
+    // The window is the configured value, not a literal 4: a 1-hour window lets a fire from 3 h ago through …
+    const oneHour = decideBeforeTool({ loaded, tailState: tail(threeHoursAgo), input: bashInput("npm test"), config: { before_tool: { ...DEFAULT_CONFIG.before_tool, advise_repeat_hours: 1 } }, now: FIXTURE_NOW });
+    expect(ids(oneHour)).toContain("cool-auto");
+    // … and 0 disables the cooldown (today's behaviour), even for a fire one minute ago.
+    const off = decideBeforeTool({ loaded, tailState: tail("2026-11-08T11:59:00.000Z"), input: bashInput("npm test"), config: { before_tool: { ...DEFAULT_CONFIG.before_tool, advise_repeat_hours: 0 } }, now: FIXTURE_NOW });
+    expect(ids(off)).toEqual(["cool-auto", "cool-human", "cool-soft"]);
+    expect(cooledEntries(off)).toEqual([]);
+
+    // A fired ts that does not parse never cools (the `Number.isFinite(Date.parse(last))` guard).
+    const junk = decideBeforeTool({ loaded, tailState: tail("not-a-date"), input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(ids(junk)).toEqual(["cool-auto", "cool-human", "cool-soft"]);
+    expect(cooledEntries(junk)).toEqual([]);
+
+    // A row the tail never named is untouched.
+    const fresh = decideBeforeTool({ loaded, tailState: emptyTail, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(ids(fresh)).toEqual(["cool-auto", "cool-human", "cool-soft"]);
+  });
+
+  test("advise cooldown (rc.4 §1.4): a derived rule of a cooled auto advise policy is withheld with the same kind; a manual rule in the same call is delivered", () => {
+    const signature = { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "pm test" } as const;
+    const policy = fixtureMemory({ id: "cool-policy", type: "policy", signature }); // auto, advise
+    const derived = fixtureRule({ id: "rule-cool-policy", rule_code: "POL-cool-pol-before_tool", memory_id: "cool-policy", tool_pattern: "bash", target_kind: "command", pattern_kind: "cmd", arg_pattern: "pm test", enforcement: "advise", message: policy.summary });
+    const manual = fixtureRule({ id: "rule-manual-note", rule_code: "MANUAL_TEST_NOTE", memory_id: null, tool_pattern: "bash", target_kind: "command", pattern_kind: "cmd", arg_pattern: "pm test", enforcement: "advise", message: "Run the suite from the package root" });
+    const loaded = load([policy], [derived, manual]);
+    const threeHoursAgo = "2026-11-08T09:00:00.000Z";
+    const rowReason = `fired at ${threeHoursAgo}; repeats after 4 h`;
+
+    const cooled = decideBeforeTool({ loaded, tailState: { firedKeys: new Set<string>(), lastScopeRef: null, recentFires: new Map([["cool-policy", threeHoursAgo]]) }, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(cooled.activated.map((item) => item.id)).toEqual(["rule:MANUAL_TEST_NOTE"]);
+    expect(cooled.rules.map((rule) => rule.ruleCode)).toEqual(["MANUAL_TEST_NOTE"]);
+    expect(cooled.suppressed.filter((entry) => entry.id === "cool-policy")).toEqual([
+      { id: "cool-policy", kind: "recently_fired", reason: rowReason },
+      { id: "cool-policy", kind: "recently_fired", reason: `rule POL-cool-pol-before_tool: ${rowReason}` },
+    ]);
+    expect(cooled.fired).toMatchObject({ memory_ids: [], rule_codes: ["MANUAL_TEST_NOTE"], enforcement: "advise", decision: "none" });
+
+    // Outside the window the row fires through its own candidacy and the derived rule is listed as today.
+    const fresh = decideBeforeTool({ loaded, tailState: emptyTail, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(fresh.activated.map((item) => item.id)).toEqual(["cool-policy", "rule:MANUAL_TEST_NOTE"]);
+    expect(fresh.rules.map((rule) => rule.ruleCode).sort()).toEqual(["MANUAL_TEST_NOTE", "POL-cool-pol-before_tool"]);
+    expect(fresh.suppressed.filter((entry) => entry.kind === "recently_fired")).toEqual([]);
   });
 
   test("filters: status, ttl, trigger, relevant_tools (mcp prefix), signature target kind and signature-less types", () => {

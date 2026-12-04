@@ -8,13 +8,15 @@ import { basename, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { runHook, spawnedByWorker, WORKER_PID_MAX_AGE_MS, type HookResult } from "../src/adapters/hook-core";
+import { runHook, spawnedByWorker, summarizeHookResult, WORKER_PID_MAX_AGE_MS, type HookResult } from "../src/adapters/hook-core";
 import { normalizeClaudeCode, renderClaudeCode } from "../src/adapters/hosts/claude-code";
 import type { EpisodeDescriptor } from "../src/core/episode-types";
 import type { ClaudeCodeHookStdin, NormalizedHookInput } from "../src/core/hook-types";
-import type { FiredLine, PromptLine, ToolFailLine, ToolOkLine } from "../src/core/ledger-types";
+import { LEDGER_LIMITS, type FiredLine, type PromptLine, type ToolFailLine, type ToolOkLine } from "../src/core/ledger-types";
 import { episodeId } from "../src/core/ids";
+import { appendLedgerLine } from "../src/dream/ledger";
 import { main } from "../src/hook";
+import { assistantLine } from "./helpers/ledger-fixture";
 import {
   bashStdin,
   claudeStdin,
@@ -246,6 +248,76 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
       const fired = own.readLedger().filter((line): line is FiredLine => line.kind === "fired");
       expect(fired).toHaveLength(1);
       expect(fired[0]).toMatchObject({ memory_ids: [], rule_codes: ["MANUAL_PRUNE"], tool: "bash", decision: "deny", enforcement: "soft_deny" });
+    } finally {
+      own.cleanup();
+    }
+  });
+
+  test("advise cooldown (rc.4 §1.4): an auto advise row fires once per advise_repeat_hours per session — the repeat leaves no fired line and no fired entry, the row is delivered again after the window and once the fire has left the 256 KiB tail", async () => {
+    const cooledPitfall = fixtureMemory({
+      id: "99999999-cooled-pitfall",
+      type: "pitfall",
+      authority: "auto",
+      enforcement: "advise",
+      knowledge_kind: "correction",
+      summary: "Rebase onto origin/main before opening the merge request",
+      details: "The branch protection rejects merge commits.",
+      signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git rebase" },
+      lifecycle_triggers: ["before_tool"],
+    });
+    const own = createHarnessFixture({ memories: [cooledPitfall, adviseWorkflow] });
+    const FIVE_HOURS_LATER = new Date(Date.parse(FIXTURE_NOW) + 5 * 60 * 60 * 1000).toISOString(); // 2026-11-08T17:00:00.000Z
+    const nowRuntime = recordingRuntime(own).runtime;
+    const laterRuntime = recordingRuntime(own, { now: FIVE_HOURS_LATER }).runtime;
+    const runWith = async (runtime: typeof nowRuntime, stdin: ClaudeCodeHookStdin): Promise<HookResult> => {
+      const input = normalize(stdin);
+      return runHook(input.event, input, runtime);
+    };
+    const firedLines = (): FiredLine[] => own.readLedger().filter((line): line is FiredLine => line.kind === "fired");
+    try {
+      // Turn 1: the first fire is delivered as context and leaves a fired line stamped with the hook's clock.
+      await runWith(nowRuntime, claudeStdin(own, "UserPromptSubmit", { prompt: "rebase the branch", prompt_id: "p-c1" }));
+      const first = await runWith(nowRuntime, bashStdin(own, "git rebase origin/main"));
+      expect([first.decision, first.enforcement, first.activated]).toEqual(["none", "advise", [cooledPitfall.id]]);
+      expect(firedLines()).toHaveLength(1);
+      expect(firedLines()[0]).toMatchObject({ memory_ids: [cooledPitfall.id], enforcement: "advise", ts: FIXTURE_NOW, turn_key: "p-c1" });
+      await runWith(nowRuntime, claudeStdin(own, "Stop", { last_assistant_message: "Rebased.", stop_hook_active: false, prompt_id: "p-c1" }));
+
+      // Turn 2 at the same clock (inside the 4 h window): suppressed recently_fired — nothing appended, counted in suppressed=.
+      await runWith(nowRuntime, claudeStdin(own, "UserPromptSubmit", { prompt: "rebase again", prompt_id: "p-c2" }));
+      const repeat = await runWith(nowRuntime, bashStdin(own, "git rebase origin/main"));
+      expect([repeat.decision, repeat.enforcement, repeat.activated]).toEqual(["none", null, []]);
+      expect(renderClaudeCode(repeat)).toEqual({});
+      expect(repeat.detail.suppressed).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: cooledPitfall.id, kind: "recently_fired", reason: `fired at ${FIXTURE_NOW}; repeats after 4 h` })])
+      );
+      expect(summarizeHookResult(repeat, 1).suppressed).toBe((repeat.detail.suppressed as unknown[]).length);
+      expect(firedLines()).toHaveLength(1);
+      await runWith(nowRuntime, claudeStdin(own, "PostToolUse", { tool_name: "Bash", tool_input: { command: "git rebase origin/main" }, tool_use_id: "toolu_rebase_2", tool_response: { stdout: "Successfully rebased", stderr: "" } }));
+      await runWith(nowRuntime, claudeStdin(own, "Stop", { last_assistant_message: "Rebased again.", stop_hook_active: false, prompt_id: "p-c2" }));
+      // The worker's fire roll-up reads descriptor.fired: the first turn carries the fire, the cooled turn carries nothing → fire_count unchanged.
+      const queue = own.readQueue() as EpisodeDescriptor[];
+      expect(queue.find((descriptor) => descriptor.turn_key === "p-c1")?.fired).toEqual([{ memory_id: cooledPitfall.id, enforcement: "advise", outcome: "none", tool: "bash" }]);
+      expect(queue.find((descriptor) => descriptor.turn_key === "p-c2")?.fired).toEqual([]);
+
+      // Turn 3, five hours later: the window has passed → delivered again, a second fired line.
+      await runWith(laterRuntime, claudeStdin(own, "UserPromptSubmit", { prompt: "rebase once more", prompt_id: "p-c3" }));
+      const later = await runWith(laterRuntime, bashStdin(own, "git rebase origin/main"));
+      expect([later.decision, later.enforcement, later.activated]).toEqual(["none", "advise", [cooledPitfall.id]]);
+      expect(firedLines()).toHaveLength(2);
+      await runWith(laterRuntime, claudeStdin(own, "Stop", { last_assistant_message: "Done.", stop_hook_active: false, prompt_id: "p-c3" }));
+
+      // Tail bound: more than LEDGER_LIMITS.tail_read_bytes of ledger after the last fire pushes it out of the
+      // pre-tool tail → the row fires again at the same clock (never less than today's behaviour).
+      const beforeFiller = readFileSync(own.ledgerPath()).length;
+      for (let index = 0; index < 140; index += 1) {
+        appendLedgerLine(own.ledgerPath(), assistantLine("x".repeat(2_000), { turn_key: "p-c3", seq: 100_000 + index, ts: FIVE_HOURS_LATER }));
+      }
+      expect(readFileSync(own.ledgerPath()).length - beforeFiller).toBeGreaterThan(LEDGER_LIMITS.tail_read_bytes);
+      await runWith(laterRuntime, claudeStdin(own, "UserPromptSubmit", { prompt: "and again", prompt_id: "p-c4" }));
+      const beyondTail = await runWith(laterRuntime, bashStdin(own, "git rebase origin/main"));
+      expect(beyondTail.activated).toEqual([cooledPitfall.id]);
+      expect(firedLines()).toHaveLength(3);
     } finally {
       own.cleanup();
     }

@@ -2,8 +2,10 @@
  * `before_tool` decision (spec §6.2 steps 5–9, §7.2 ladder) as a pure function over the loaded
  * snapshot, the ledger tail state and the normalized tool call. `memory:why` prints the same result.
  *
- * Steps 5–6 filter candidates (status/TTL → trigger → relevant_tools → signature or scope), step 7
- * adds policy rules and drops `(memory|tool)` pairs already fired in this turn (deny stays), step 8
+ * Steps 5–6 filter candidates (status/TTL → trigger → relevant_tools → signature or scope) and cool an
+ * auto `advise` row fired within `before_tool.advise_repeat_hours` (rc.4 §1.4, `recently_fired`), step 7
+ * adds policy rules, drops `(memory|tool)` pairs already fired in this turn (deny stays) and withholds the
+ * derived rule of a cooled row (manual rules, human rows and blocking levels are never cooled), step 8
  * ranks (enforcement → signature match → human → score) under the type quotas and the budget, step 9
  * maps the top enforcement onto the host decision and downgrades `confirm` in non-interactive modes.
  */
@@ -45,7 +47,8 @@ import type { ActivationSuppressionKind } from "./types";
 export type BeforeToolSuppressionKind =
   | ActivationSuppressionKind
   | "signature_required"
-  | "already_fired";
+  | "already_fired"
+  | "recently_fired";
 
 export interface BeforeToolSuppression {
   id: string;
@@ -97,10 +100,11 @@ export const BEFORE_TOOL_TYPE_QUOTAS: Readonly<Record<MemoryType, number>> = {
 export const SIGNATURELESS_BEFORE_TOOL_TYPES: ReadonlySet<MemoryType> = new Set(["policy", "pitfall"]);
 
 const LAST_SCOPE_REF_BONUS = 0.25;
+const HOUR_MS = 60 * 60 * 1000;
 
 export interface DecideBeforeToolParams {
   loaded: LoadedSnapshot;
-  tailState: Pick<TailState, "firedKeys" | "lastScopeRef">;
+  tailState: Pick<TailState, "firedKeys" | "lastScopeRef" | "recentFires">;
   input: BeforeToolInput;
   config: Pick<HarnessConfig, "before_tool">;
   now: string;
@@ -165,6 +169,19 @@ function evaluateCandidate(params: DecideBeforeToolParams, memory: SnapshotMemor
     return suppress("already_fired", "already fired for this tool in the open turn");
   }
 
+  // rc.4 §1.4 advise cooldown: an auto row at advise fires once per `advise_repeat_hours` per session (tail-bounded).
+  // soft_deny / confirm / deny rows block and are not cooled; human rows were asked for; a `ts` that does not parse never cools.
+  const repeatHours = params.config.before_tool.advise_repeat_hours;
+  if (repeatHours > 0 && memory.authority === "auto" && memory.enforcement === "advise") {
+    const last = tailState.recentFires.get(memory.id);
+    if (last !== undefined) {
+      const lastMs = Date.parse(last);
+      if (Number.isFinite(lastMs) && nowMs - lastMs < repeatHours * HOUR_MS) {
+        return suppress("recently_fired", `fired at ${last}; repeats after ${String(repeatHours)} h`);
+      }
+    }
+  }
+
   const score = snapshotMemoryScore(memory, nowMs) + bonus;
   return { item: itemFromSnapshotMemory(memory, { score, source: signatureMatched ? "signature" : "scope", signatureMatched }) };
 }
@@ -212,11 +229,17 @@ export function decideBeforeTool(params: DecideBeforeToolParams): BeforeToolDeci
   const nowMs = Date.parse(params.now);
   const suppressed: BeforeToolSuppression[] = [];
   const candidates = new Map<string, InjectedItem>();
+  // memory id → reason of a row cooled by the candidate loop; step 7 withholds its derived rule (rc.4 §1.4).
+  const cooled = new Map<string, string>();
 
   for (const memory of loaded.snapshot.memories) {
     const outcome = evaluateCandidate(params, memory, nowMs);
-    if ("item" in outcome) candidates.set(outcome.item.id, outcome.item);
-    else suppressed.push(outcome.suppression);
+    if ("item" in outcome) {
+      candidates.set(outcome.item.id, outcome.item);
+    } else {
+      suppressed.push(outcome.suppression);
+      if (outcome.suppression.kind === "recently_fired") cooled.set(outcome.suppression.id, outcome.suppression.reason);
+    }
   }
 
   // Step 7: derived / manual policy rules through the shared matcher (derived rules reuse their memory's precompiled signature).
@@ -235,6 +258,15 @@ export function decideBeforeTool(params: DecideBeforeToolParams): BeforeToolDeci
     if (warning.enforcement !== "deny" && tailState.firedKeys.has(key)) {
       suppressed.push({ id: warning.memoryId ?? `rule:${warning.ruleCode}`, kind: "already_fired", reason: `rule ${warning.ruleCode} already fired in the open turn` });
       continue;
+    }
+    if (warning.memoryId !== null) {
+      const cooledReason = cooled.get(warning.memoryId);
+      if (cooledReason !== undefined) {
+        // rc.4 §1.4: the row behind this derived rule was cooled in this call; re-delivering it through the rule path
+        // would make the cooldown a no-op for every auto advise policy with a signature. Manual rules (memoryId null) are never cooled.
+        suppressed.push({ id: warning.memoryId, kind: "recently_fired", reason: `rule ${warning.ruleCode}: ${cooledReason}` });
+        continue;
+      }
     }
     rules.push(warning);
     if (warning.memoryId !== null && candidates.has(warning.memoryId)) continue;

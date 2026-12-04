@@ -26,7 +26,7 @@ export const LEDGER_LIMITS = {
   error_text: 1_500,
   input_digest: 500,
   target_digest: 120,
-  /** Bytes read from the end of the ledger by pre-tool/post-tool hooks (firedKeys, lastScopeRef, pending failures). */
+  /** Bytes read from the end of the ledger by pre-tool/post-tool hooks (firedKeys, recentFires, lastScopeRef, pending failures). */
   tail_read_bytes: 256 * 1024,
   /** Bytes read by stop/precompact when closing a turn segment. */
   turn_read_bytes: 4 * 1024 * 1024,

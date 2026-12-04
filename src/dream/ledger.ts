@@ -250,6 +250,11 @@ export interface TailState {
   pendingFailures: Map<string, ToolFailLine>;
   /** True when any line lies at or after `turnStartOffset`. */
   openTurnHasLines: boolean;
+  /**
+   * memory id → ISO `ts` of the newest `fired` line in the tail naming it — every fired line, any turn, any
+   * enforcement (the line records the call's effective level, not the row's). Source of the rc.4 advise cooldown.
+   */
+  recentFires: Map<string, string>;
 }
 
 type ToolLine = ToolOkLine | ToolFailLine;
@@ -265,6 +270,7 @@ export function firedKey(memoryId: string, tool: string): string {
 
 export function deriveTailState(lines: readonly OffsetLedgerLine[], options: { turnStartOffset: number }): TailState {
   const firedKeys = new Set<string>();
+  const recentFires = new Map<string, string>();
   const pendingFailures = new Map<string, ToolFailLine>();
   let lastScopeRef: string | null = null;
   let openTurnHasLines = false;
@@ -274,6 +280,10 @@ export function deriveTailState(lines: readonly OffsetLedgerLine[], options: { t
     if (inTurn) openTurnHasLines = true;
     switch (line.kind) {
       case "fired":
+        for (const memoryId of line.memory_ids) {
+          const previous = recentFires.get(memoryId);
+          if (previous === undefined || line.ts > previous) recentFires.set(memoryId, line.ts);
+        }
         if (inTurn) {
           for (const memoryId of line.memory_ids) firedKeys.add(firedKey(memoryId, line.tool));
           for (const code of line.rule_codes) firedKeys.add(firedKey(`rule:${code}`, line.tool));
@@ -291,7 +301,7 @@ export function deriveTailState(lines: readonly OffsetLedgerLine[], options: { t
         break;
     }
   }
-  return { firedKeys, lastScopeRef, pendingFailures, openTurnHasLines };
+  return { firedKeys, lastScopeRef, pendingFailures, openTurnHasLines, recentFires };
 }
 
 // ---------------------------------------------------------------------------------------------

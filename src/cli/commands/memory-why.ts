@@ -1,7 +1,7 @@
 /**
  * `hm memory:why --tool <name> --target <text> [--input <json>] [--session <key>] [--permission-mode <m>]`
  * (spec §11): runs the hooks' own before_tool decision (`decideBeforeTool`, §6.2 steps 5–9) over the snapshot
- * the hooks read and prints what would fire, what was suppressed and why (signature_mismatch, already_fired,
+ * the hooks read and prints what would fire, what was suppressed and why (signature_mismatch, already_fired, recently_fired,
  * signature_required, scope_mismatch, type_balance_limit, budget_limit …), the policy rules and the host decision.
  * Without a snapshot file the same data is built from the database (read-only) and marked as such.
  */
@@ -79,8 +79,8 @@ async function loadSnapshotForWhy(ctx: CommandContext, now: string): Promise<{ l
   return { loaded, source: "database" };
 }
 
-function tailStateFor(ctx: CommandContext, sessionRef: string | null): { tail: Pick<TailState, "firedKeys" | "lastScopeRef">; session: string | null } {
-  if (sessionRef === null) return { tail: { firedKeys: new Set<string>(), lastScopeRef: null }, session: null };
+function tailStateFor(ctx: CommandContext, sessionRef: string | null): { tail: Pick<TailState, "firedKeys" | "lastScopeRef" | "recentFires">; session: string | null } {
+  if (sessionRef === null) return { tail: { firedKeys: new Set<string>(), lastScopeRef: null, recentFires: new Map<string, string>() }, session: null };
   const session = resolveSessionRef(ctx.paths, sessionRef, { cwd: ctx.cwd });
   const state = readSessionState(session.statePath);
   const parsed = readLedgerTailLines(session.ledgerPath, LEDGER_LIMITS.tail_read_bytes);
