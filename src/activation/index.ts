@@ -26,11 +26,17 @@ export type { FusionCandidate, RetrievalSource } from "./fusion";
 
 // v0.6 snapshot read path (hooks import these files directly, never this barrel: `scope.ts` pulls minimatch).
 export {
+  LEXICAL_PREFIX_MIN_CHARS,
+  LEXICAL_PREFIX_MIN_HANGUL,
   LEXICAL_SNAPSHOT_FIELDS,
+  LEXICAL_STOP_WORDS,
   LEXICAL_TOKENIZER_ID,
   codeAwareTokenize,
   lexicalDefaultOptions,
   lexicalOptionsFor,
+  lexicalPrefix,
+  lexicalProcessQueryTerm,
+  lexicalQueryTerms,
   lexicalSnapshotOptions,
   normalizeLexicalScore,
   snapshotTokenize,

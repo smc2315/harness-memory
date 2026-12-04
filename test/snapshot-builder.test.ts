@@ -158,6 +158,7 @@ describe("buildSnapshot", () => {
     expect(lexical.fields).toEqual(["summary", "details", "aliases"]);
     expect(lexical.recent_summaries).toEqual([]);
     expect(lexical.tokenizer).toBe(LEXICAL_TOKENIZER_ID);
+    expect(lexical.tokenizer).toBe("code-aware-hangul.v1"); // rc.4 moved the hygiene to the query side: no stamp bump, no rebuild
     const index = MiniSearch.loadJSON<LexicalSnapshotDocument>(JSON.stringify(lexical.index), lexicalOptionsFor(lexical.tokenizer));
     expect(index.documentCount).toBe(2);
     expect(index.search("테스트").map((hit) => String(hit.id))).toEqual([rows.pitfall.id]);

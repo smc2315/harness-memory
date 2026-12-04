@@ -2,6 +2,7 @@
  * MiniSearch options shared by the snapshot builder (`src/db/snapshot.ts`, worker) and the hooks
  * that load `snapshot/lexical.v1.json` (`prompt`, `session-start`). The two sides MUST use the same
  * tokenizer and field list: MiniSearch serializes the posting lists, not the options.
+ * Query-side hygiene (stop words, prefix floors) lives in `searchOptions` so posting lists and the stamp are unchanged.
  *
  * No runtime import of `minisearch` here (hooks load it lazily); only its types are referenced.
  */
@@ -104,6 +105,51 @@ export function snapshotTokenize(text: string): string[] {
   return tokens;
 }
 
+/**
+ * Query-side stop words shared by the memory index and the recall index (rc.4 §3.1): English function words and
+ * Korean function words / request fillers. Applied through `searchOptions.processTerm` only — posting lists and the
+ * tokenizer stamp are untouched, so existing `lexical.v1.json` files stay valid. `하지` is the stem the particle
+ * stripper leaves of `하지만`; the set is checked against stems and original forms alike.
+ */
+export const LEXICAL_STOP_WORDS: ReadonlySet<string> = new Set([
+  "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "with", "from", "by", "as", "into", "about", "over",
+  "is", "are", "was", "were", "be", "been", "being", "am", "do", "does", "did", "done", "have", "has", "had", "can", "could",
+  "should", "would", "will", "shall", "may", "might", "must", "not", "no", "yes", "if", "then", "than", "so", "too", "very",
+  "it", "its", "this", "that", "these", "those", "there", "here", "we", "us", "our", "i", "me", "my", "you", "your", "he", "she",
+  "they", "them", "their", "what", "which", "who", "whom", "how", "why", "when", "where", "again", "last", "time", "please",
+  "let", "lets", "just", "also", "still", "now", "up", "out", "all", "any", "some", "more",
+  // Korean function words and request fillers (design §3.1) + the stem of 하지만
+  "그", "이", "저", "것", "수", "등", "및", "또는", "그리고", "하지만", "하지", "좀", "다시", "지금", "뭐", "어떻게", "왜", "언제", "어디",
+  "해줘", "해주세요", "주세요", "있다", "없다", "하다", "되다",
+]);
+/** Prefix expansion only for Latin terms this long (`do → docs`, `pub → publish` must not count as hits). */
+export const LEXICAL_PREFIX_MIN_CHARS = 4;
+/** Prefix expansion only for Hangul terms this long in syllables (`어린 → 어린왕자`, `고양 → 고양시` must not). */
+export const LEXICAL_PREFIX_MIN_HANGUL = 3;
+
+/** Query-side `processTerm`: lower-cases (as MiniSearch's default does), drops stop words and Latin terms under 2 chars; Hangul of any length stays. */
+export function lexicalProcessQueryTerm(term: string): string | null {
+  const lowered = term.toLowerCase();
+  if (LEXICAL_STOP_WORDS.has(lowered)) return null;
+  if (!HANGUL_TOKEN.test(lowered) && lowered.length < 2) return null;
+  return lowered;
+}
+
+/** Query-side `prefix` predicate: Hangul ≥ 3 syllables, otherwise ≥ 4 chars. Exact matches are unaffected. */
+export function lexicalPrefix(term: string): boolean {
+  return HANGUL_TOKEN.test(term) ? term.length >= LEXICAL_PREFIX_MIN_HANGUL : term.length >= LEXICAL_PREFIX_MIN_CHARS;
+}
+
+/** Distinct content stems of a prompt, in first-seen order: every token folds onto its particle-stripped stem, then `lexicalProcessQueryTerm`. */
+export function lexicalQueryTerms(prompt: string): string[] {
+  const stems = new Set<string>();
+  for (const token of snapshotTokenize(prompt)) {
+    const stem = lexicalProcessQueryTerm(stripHangulParticles(token));
+    if (stem !== null) stems.add(stem);
+  }
+  return [...stems];
+}
+
 /** MiniSearch constructor options for `lexical.v1.json` (builder and reader use exactly these). */
 export function lexicalSnapshotOptions(): Options<LexicalSnapshotDocument> {
   return {
@@ -114,7 +160,8 @@ export function lexicalSnapshotOptions(): Options<LexicalSnapshotDocument> {
     searchOptions: {
       tokenize: snapshotTokenize,
       boost: { summary: 2.5, aliases: 2, details: 1 },
-      prefix: true,
+      processTerm: lexicalProcessQueryTerm,
+      prefix: lexicalPrefix,
       fuzzy: false,
       combineWith: "OR",
     },
@@ -132,7 +179,8 @@ export function lexicalDefaultOptions(): Options<LexicalSnapshotDocument> {
     idField: "id",
     searchOptions: {
       boost: { summary: 2.5, aliases: 2, details: 1 },
-      prefix: true,
+      processTerm: lexicalProcessQueryTerm,
+      prefix: lexicalPrefix,
       fuzzy: false,
       combineWith: "OR",
     },

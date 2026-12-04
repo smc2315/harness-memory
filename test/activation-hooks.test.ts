@@ -10,10 +10,23 @@ import { afterEach, describe, expect, test } from "vitest";
 
 import { selectAfterToolHints } from "../src/activation/after-tool";
 import { activateBeforeModel } from "../src/activation/before-model";
-import { buildRecallIndex } from "../src/activation/recall";
+import { buildRecallIndex, RECALL_RENDERER_WORDS, RECALL_STOP_WORDS, recallProcessTerm } from "../src/activation/recall";
 import { decideBeforeTool, type BeforeToolInput } from "../src/activation/before-tool";
 import { applyBudget, isHostLoadedFile, itemFromSnapshotMemory, renderItemText, renderReason, stripControlCharacters } from "../src/activation/injection";
-import { LEXICAL_TOKENIZER_ID, normalizeLexicalScore, snapshotTokenize, stripHangulParticles } from "../src/activation/lexical-snapshot";
+import {
+  LEXICAL_PREFIX_MIN_CHARS,
+  LEXICAL_PREFIX_MIN_HANGUL,
+  LEXICAL_STOP_WORDS,
+  LEXICAL_TOKENIZER_ID,
+  lexicalDefaultOptions,
+  lexicalPrefix,
+  lexicalProcessQueryTerm,
+  lexicalQueryTerms,
+  lexicalSnapshotOptions,
+  normalizeLexicalScore,
+  snapshotTokenize,
+  stripHangulParticles,
+} from "../src/activation/lexical-snapshot";
 import { snapshotMemoryScore, trustMultiplier } from "../src/activation/scoring";
 import { buildDigestMessage, selectSessionStartItems } from "../src/activation/session-start";
 import {
@@ -577,5 +590,102 @@ describe("injection helpers, scoring and tokenizer", () => {
     expect(snapshotTokenize("getUserName 테스트를 run_tests")).toEqual(["get", "user", "name", "테스트", "테스트를", "run", "tests"]);
     expect(normalizeLexicalScore(0)).toBe(0);
     expect(normalizeLexicalScore(1)).toBeCloseTo(0.5, 6);
+  });
+});
+
+describe("lexical query hygiene (rc.4 §3.1–3.2)", () => {
+  let fixture: HarnessFixture | null = null;
+
+  afterEach(() => {
+    fixture?.cleanup();
+    fixture = null;
+  });
+
+  test("lexicalProcessQueryTerm drops stop words in both scripts (stem and original form) and 1-char Latin terms; Hangul of any length stays", () => {
+    for (const word of ["the", "do", "a", "we", "about", "again", "please"]) expect(lexicalProcessQueryTerm(word), word).toBeNull();
+    for (const word of ["그", "이", "것", "또는", "그리고", "하지만", "하지", "다시", "어떻게", "해줘", "해주세요", "주세요", "있다", "되다"]) expect(lexicalProcessQueryTerm(word), word).toBeNull();
+    expect(lexicalProcessQueryTerm("x")).toBeNull();
+    expect(lexicalProcessQueryTerm("앱")).toBe("앱");
+    expect(lexicalProcessQueryTerm("집")).toBe("집");
+    expect(lexicalProcessQueryTerm("git")).toBe("git");
+    expect(lexicalProcessQueryTerm("Docs")).toBe("docs");
+    // renderer vocabulary stays recall-only: "why did the import fail?" names content for the memory index
+    for (const word of RECALL_RENDERER_WORDS) {
+      expect(LEXICAL_STOP_WORDS.has(word), word).toBe(false);
+      expect(lexicalProcessQueryTerm(word), word).toBe(word);
+      expect(recallProcessTerm(word), word).toBeNull();
+    }
+    expect([...RECALL_RENDERER_WORDS]).toEqual(["failed", "resolved", "unresolved", "tools", "files", "import", "prompt", "empty", "episode"]);
+    expect(RECALL_STOP_WORDS.size).toBe(LEXICAL_STOP_WORDS.size + RECALL_RENDERER_WORDS.length);
+    for (const word of ["the", "그리고", "하지"]) expect(RECALL_STOP_WORDS.has(word), word).toBe(true);
+    expect(recallProcessTerm("그리고")).toBeNull();
+    expect(recallProcessTerm("tests")).toBe("tests");
+  });
+
+  test("lexicalPrefix: Latin terms expand at ≥ 4 chars, Hangul at ≥ 3 syllables", () => {
+    expect(LEXICAL_PREFIX_MIN_CHARS).toBe(4);
+    expect(LEXICAL_PREFIX_MIN_HANGUL).toBe(3);
+    expect(lexicalPrefix("doc")).toBe(false);
+    expect(lexicalPrefix("pub")).toBe(false);
+    expect(lexicalPrefix("docs")).toBe(true);
+    expect(lexicalPrefix("어린")).toBe(false);
+    expect(lexicalPrefix("고양")).toBe(false);
+    expect(lexicalPrefix("어린이")).toBe(true);
+  });
+
+  test("lexicalQueryTerms: distinct content stems — inflected Korean folds onto the stem, stop words and 1-char Latin terms are gone", () => {
+    expect(lexicalQueryTerms("do we need a readme?")).toEqual(["need", "readme"]);
+    expect(lexicalQueryTerms("a")).toEqual([]);
+    expect(lexicalQueryTerms("해줘")).toEqual([]);
+    expect(lexicalQueryTerms("pnpm test")).toEqual(["pnpm", "test"]);
+    expect(lexicalQueryTerms("하지만 테스트를 다시 돌려 주세요")).toEqual(["테스트", "돌려"]);
+    expect(lexicalQueryTerms("스크립트 스크립트를")).toEqual(["스크립트"]);
+    expect(lexicalQueryTerms("what is the best way to do this in the repo")).toEqual(["best", "way", "repo"]);
+  });
+
+  test("both option sets query with the shared processTerm and prefix predicate; the index side and the tokenizer stamp are unchanged", () => {
+    const stamped = lexicalSnapshotOptions();
+    const plain = lexicalDefaultOptions();
+    expect(stamped.searchOptions?.processTerm).toBe(lexicalProcessQueryTerm);
+    expect(plain.searchOptions?.processTerm).toBe(lexicalProcessQueryTerm);
+    expect(stamped.searchOptions?.prefix).toBe(lexicalPrefix);
+    expect(plain.searchOptions?.prefix).toBe(lexicalPrefix);
+    expect(stamped.processTerm).toBeUndefined();
+    expect(plain.processTerm).toBeUndefined();
+    expect(stamped.tokenize).toBe(snapshotTokenize);
+    expect(stamped.searchOptions?.boost).toEqual({ summary: 2.5, aliases: 2, details: 1 });
+    expect(stamped.searchOptions?.combineWith).toBe("OR");
+    expect(LEXICAL_TOKENIZER_ID).toBe("code-aware-hangul.v1");
+  });
+
+  test("searcher: function words and short prefixes no longer hit; exact short terms and Korean stems still do", async () => {
+    // other fields: `fixtureMemory` defaults — the searcher reads only the lexical file, which `createHarnessFixture` builds from every row it is given (`snapshot-fixture.ts:173`)
+    const rows = [
+      fixtureMemory({ id: "docs", summary: "Keep the docs folder in sync with the CLI", details: "" }),
+      fixtureMemory({ id: "git", summary: "Never run git push --force on main", details: "" }),
+      fixtureMemory({ id: "npm-env", summary: "npm reads the env file before every script", details: "" }),
+      fixtureMemory({ id: "ko-prince", summary: "어린왕자 프로젝트의 문서는 영어로 유지한다", details: "", aliases: ["어린왕자"] }),
+      fixtureMemory({ id: "ko-goyang", summary: "고양시 지사 서버는 별도 VPN을 쓴다", details: "" }),
+      fixtureMemory({ id: "ko-menu", summary: "메뉴 변경은 디자인 리뷰를 거친다", details: "" }),
+    ];
+    fixture = createHarnessFixture({ memories: rows });
+    const searcher = (await readLexicalSnapshot(fixture.paths))!;
+    const ids = (query: string): string[] => searcher.search(query, 10).map((hit) => hit.id).sort();
+    // `do` is a stop word (before rc.4 it prefix-matched `docs`); `doc` is a 3-char prefix and never expands.
+    expect(ids("do we need a readme?")).toEqual([]);
+    expect(ids("doc")).toEqual([]);
+    expect(ids("docs")).toEqual(["docs"]);
+    // exact short Latin terms keep matching
+    expect(ids("git")).toEqual(["git"]);
+    expect(ids("npm")).toEqual(["npm-env"]);
+    expect(ids("env")).toEqual(["npm-env"]);
+    // exact 2-syllable Korean nouns keep matching (stem of 서버는 = 서버)
+    expect(ids("메뉴")).toEqual(["ko-menu"]);
+    expect(ids("서버")).toEqual(["ko-goyang"]);
+    // 어린이를 → stem 어린 (2 syllables) no longer expands to 어린왕자; 메뉴 still finds the menu row
+    expect(ids("어린이를 위한 메뉴 추가")).toEqual(["ko-menu"]);
+    // 고양이 → stem 고양 no longer expands to 고양시
+    expect(ids("고양이 아이콘 바꿔줘")).toEqual([]);
+    expect(ids("어린왕자 문서")).toEqual(["ko-prince"]);
   });
 });
