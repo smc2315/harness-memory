@@ -167,6 +167,10 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
     expect(excerptMatchText("e9 [tool_ok] mcp:gitlab/merge: {\"id\":12} → ok")).toEqual({ kind: "tool_ok", text: '{"id":12}', tool: "mcp:gitlab/merge", dialect: null, ...noFlags });
     expect(excerptMatchText(PROMPT_EXCERPT)).toEqual({ kind: "prompt", text: "merge the request with PUT on the merge endpoint", tool: null, dialect: null, correction: true, remember: false });
     expect(excerptMatchText("e1 [prompt] correction=0 remember=1 always run pnpm test here")).toEqual({ kind: "prompt", text: "always run pnpm test here", tool: null, dialect: null, correction: false, remember: true });
+    // an empty input_digest (a tool whose digest the ledger could not render) flattens to a bare output / error tail: no command
+    expect(excerptMatchText("e5 [tool_ok] bash(bash): → ok")).toEqual({ kind: "tool_ok", text: "", tool: "bash", dialect: "bash", ...noFlags });
+    expect(excerptMatchText("e7 [tool_fail] mcp:x/y class=exit_code sig=mcp:x/y:exit_code input: error: merge_requests/34/merge not found")).toEqual({ kind: "tool_fail", text: "", tool: "mcp:x/y", dialect: null, ...noFlags });
+    expect(excerptMatchText("e8 [tool_ok] bash(bash) resolves=bash:exit_code:npm input: output_head: 12 passed")).toEqual({ kind: "tool_ok", text: "", tool: "bash", dialect: "bash", ...noFlags });
     expect(excerptMatchText(FIRED_EXCERPT)).toBeNull();
     expect(excerptMatchText("e6 [assistant] run pnpm test instead of npm test")).toBeNull();
     expect(excerptMatchText("e0 [marker] session_start")).toBeNull();
@@ -182,6 +186,8 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
     expect(evidence.promptFlagged).toBe(true);
     expect(excerptEvidence(["e1 [prompt] correction=0 remember=0 just a prompt"])).toEqual({ toolLines: [], promptText: "just a prompt", promptFlagged: false });
     expect(excerptEvidence([FIRED_EXCERPT, "", "   "])).toEqual({ toolLines: [], promptText: null, promptFlagged: false });
+    // tool excerpts without a command are dropped, not turned into a tool line of their output / error tail
+    expect(excerptEvidence(["e5 [tool_ok] bash(bash): → ok", "e7 [tool_fail] bash(bash) class=exit_code sig=bash:exit_code:curl input: error: 405"])).toEqual({ toolLines: [], promptText: null, promptFlagged: false });
   });
 
   test("auditSignature: unsupported when the pattern is in none of the cited lines; supported by the failing command, a path token or a flagged prompt quoting a cmd pattern; skipped rows told apart", () => {
@@ -208,6 +214,8 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
     expect(auditSignature({ ...PUT_REGEX, negate: true }, [PROMPT_EXCERPT])).toBe("no_signature");
     expect(auditSignature(PUT_REGEX, [])).toBe("no_evidence");
     expect(auditSignature(PUT_REGEX, [FIRED_EXCERPT, "", "   "])).toBe("no_evidence");
+    // an error body that echoes the path is not a cited command: a row whose only tool excerpt has no command is skipped, not supported
+    expect(auditSignature(PUT_REGEX, ["e7 [tool_fail] bash(bash) class=exit_code sig=bash:exit_code:curl input: error: -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge rejected"])).toBe("no_evidence");
     expect(hasUnsupportedSignature(SCENARIOS, [FAIL_EXCERPT])).toBe(true);
     expect(hasUnsupportedSignature(PUT_REGEX, [FAIL_EXCERPT])).toBe(false);
     expect(hasUnsupportedSignature(PUT_REGEX, [])).toBe(false);

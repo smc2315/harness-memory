@@ -21,8 +21,13 @@ const SUMMARIZED_TOOL_LINE = /^e\d+ \[tool_ok\] (\S+?)(?:\(([a-z]+)\))?: (.*)$/;
 const INPUT_TOOL_LINE = /^e\d+ \[(tool_fail|tool_ok)\] (\S+?)(?:\(([a-z]+)\))? .*? input: (.*)$/;
 /** `e1 [prompt] correction=1 remember=0 <text>` (prompt.ts:130; `remember=` optional for excerpts written before the flag existed). */
 const PROMPT_LINE = /^e\d+ \[prompt\] correction=([01])(?: remember=([01]))?(?: (.*))?$/;
-/** The first output field after the input; `(?: |$)` because an empty `error:` block flattens to a bare ` error:` at the end of the line. */
-const OUTPUT_FIELD = / (?:error|output_head|output_tail):(?: |$)/;
+/**
+ * The first output field after the input; `(?: |$)` because an empty `error:` block flattens to a bare ` error:` at the end
+ * of the line, `(?:^| )` because an empty input_digest flattens to `input: error: …` — a tail with no command before it.
+ */
+const OUTPUT_FIELD = /(?:^| )(?:error|output_head|output_tail):(?: |$)/;
+/** The ` → <output>` tail of a summarized tool_ok; `(?:^| )` because an empty input_digest flattens to a bare `: → ok`. */
+const OUTPUT_ARROW = /(?:^| )→ /;
 
 export interface ExcerptMatchText {
   kind: "tool_ok" | "tool_fail" | "prompt";
@@ -45,7 +50,7 @@ export function excerptMatchText(excerpt: string): ExcerptMatchText | null {
   const summarized = SUMMARIZED_TOOL_LINE.exec(excerpt);
   if (summarized !== null) {
     const rest = summarized[3]!;
-    const arrow = rest.indexOf(" → ");
+    const arrow = rest.search(OUTPUT_ARROW);
     return { kind: "tool_ok", text: arrow === -1 ? rest : rest.slice(0, arrow), tool: summarized[1]!, dialect: dialectOf(summarized[2]), correction: false, remember: false };
   }
   const input = INPUT_TOOL_LINE.exec(excerpt);
