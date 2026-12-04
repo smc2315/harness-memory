@@ -33,10 +33,11 @@
  * Skip rule for the hooks (native de-duplication at session_start / before_model, `isHostLoadedFile` on the row's
  * `source_file`): topic files are NOT loaded by Claude Code by default, so their rows are injected like any other
  * import and enforce at before_tool. MEMORY.md is loaded every session; this source never imports it (it is the
- * index of the topic files). A plain `hm import --from <…>/memory/MEMORY.md` is only skipped at session_start /
- * before_model once `isHostLoadedFile` recognises `<config>/projects/<slug>/memory/MEMORY.md` — that change lives in
- * src/activation/injection.ts and is requested, not yet in the tree; today only `CLAUDE.md` / `CLAUDE.local.md`
- * basenames are host-loaded. Nothing under the config directory is ever written or deleted here — read only.
+ * index of the topic files). A plain `hm import --from <…>/memory/MEMORY.md` is skipped at session_start /
+ * before_model as well: `isHostLoadedFile` (src/activation/injection.ts) recognises any path ending in
+ * `memory/MEMORY.md` beside the `CLAUDE.md` / `CLAUDE.local.md` basenames (0.6.0-rc.1), and `importSourcePath`
+ * keeps the absolute path of a file outside the repository as the row's `source_file`.
+ * Nothing under the config directory is ever written or deleted here — read only.
  */
 
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";

@@ -4,10 +4,11 @@
  * state log), go through the ordinary import pipeline — replay provider, human / import rows with
  * `source_ref = import:auto-memory:<topic file>#L<n>`, `--dry-run`, `--yes`, `--include-project`, idempotent re-runs,
  * enforcement at before_tool (`hm memory:why`), injection at before_model and session_start (no host_loaded
- * suppression for topic files), directory-wide `--sync` that leaves an oversized note's rows alone, explicit
- * `--memory-dir` / `--from <memory dir>`, the usage errors for other directories and mixed flags, the scan fallback,
- * the lookup error that lists the candidates, and the login-optional path: without an extraction CLI the bullets become
- * verbatim rows that a later run with a provider retypes. Nothing under the config directory is modified.
+ * suppression for topic files; the MEMORY.md index imported as a plain file is host-loaded), directory-wide `--sync`
+ * that leaves an oversized note's rows alone, explicit `--memory-dir` / `--from <memory dir>`, the usage errors for
+ * other directories and mixed flags, the scan fallback, the lookup error that lists the candidates, and the
+ * login-optional path: without an extraction CLI the bullets become verbatim rows that a later run with a provider
+ * retypes. Nothing under the config directory is modified.
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -15,12 +16,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { activateBeforeModel } from "../src/activation/before-model";
+import { isHostLoadedFile } from "../src/activation/injection";
 import { selectSessionStartItems } from "../src/activation/session-start";
 import { readActiveSnapshot, readLexicalSnapshot } from "../src/activation/snapshot-reader";
 import { IMPORT_VERBATIM_SKIP_REASON, type ImportReport } from "../src/cli/commands/import";
 import type { MemoryWhyReport } from "../src/cli/commands/memory-why";
 import { AUTO_MEMORY_MAX_FILE_BYTES, autoMemorySourcePath, canonicalDirectory, projectSlug } from "../src/cli/lib/auto-memory";
-import { bulletHash, importEpisodeId, importSourceRef } from "../src/cli/lib/import-file";
+import { bulletHash, importEpisodeId, importSourcePath, importSourceRef } from "../src/cli/lib/import-file";
 import { DEFAULT_CONFIG } from "../src/core/config";
 import type { ExtractionFact } from "../src/core/extraction-types";
 import { EpisodeRepository } from "../src/db/repositories/episodes";
@@ -71,6 +73,9 @@ const GSTACK_NOTE = noteFile({
 const USER_NOTE = noteFile({ name: "user-profile", description: "Who the user is", type: "user", body: "Korean-speaking solo developer on Windows 11.\n" });
 const PROJECT_NOTE = noteFile({ name: "project-conventions", description: "Repository conventions", type: "project", body: `- ${PROJECT_BULLET}\n` });
 const MEMORY_INDEX = "# Memory index\n\n- [Terminals](no-terminating-terminals.md) — never close terminals without asking\n- [Progress](progress-updates.md) — short status unprompted\n";
+/** The two bullets of MEMORY_INDEX as `parseImportBullets` reads them (file lines 3 and 4; the link markup is part of the text). */
+const INDEX_BULLET_TERMINALS = "[Terminals](no-terminating-terminals.md) — never close terminals without asking";
+const INDEX_BULLET_PROGRESS = "[Progress](progress-updates.md) — short status unprompted";
 const NOTE_FILES = ["MEMORY.md", "gstack-declined.md", "no-terminating-terminals.md", "progress-updates.md", "user-profile.md", "project-conventions.md"] as const;
 
 /** Expected bullets per topic file (file line, text) under the template rule; `--include-project` adds the project note. */
@@ -295,7 +300,50 @@ describe("hm import --from auto-memory", () => {
     expect(snapshotOfDir(dir)).toEqual(before);
   });
 
-  test.todo("a plain `--from <dir>/MEMORY.md` import is suppressed as host_loaded at session_start / before_model — needs isHostLoadedFile to recognise <config>/projects/<slug>/memory/MEMORY.md (requested in src/activation/injection.ts)");
+  test("a plain `--from <dir>/MEMORY.md` import keeps the absolute path as its source file and is suppressed as host_loaded at session_start / before_model", async () => {
+    const dir = writeNotes(project);
+    const before = snapshotOfDir(dir);
+    await seedProject(project, () => {});
+    const indexFile = join(dir, "MEMORY.md");
+    // importSourcePath keeps absolute paths outside the repository (forward slashes): the index lives in CLAUDE_CONFIG_DIR, not the project.
+    const sourcePath = importSourcePath(project.root, indexFile);
+    expect(sourcePath).toBe(indexFile.split("\\").join("/"));
+    expect(isHostLoadedFile("claude-code", sourcePath)).toBe(true);
+    const id = (text: string): string => importEpisodeId(sourcePath, { hash: bulletHash(text) });
+    const provider = createReplayProvider({
+      answers: {
+        [id(INDEX_BULLET_TERMINALS)]: outputFixture([workflowFact()], "Index line: terminals."),
+        [id(INDEX_BULLET_PROGRESS)]: outputFixture([policyFact(PARALLEL_SUMMARY, "Index line: progress.")], "Index line: progress."),
+      },
+    });
+
+    const result = await runHm(project, ["import", "--from", indexFile, "--yes", "--json"], clockOptions(CLI_NOW, { seams: { provider } }));
+    expect(result.code).toBe(0);
+    const report = result.json<ImportReport>();
+    expect(report).toMatchObject({ source_kind: "file", source_path: sourcePath, located: null, files: null, bullets: 2 });
+    expect(report.rows.map((row) => [row.line, row.text])).toEqual([
+      [3, INDEX_BULLET_TERMINALS],
+      [4, INDEX_BULLET_PROGRESS],
+    ]);
+    expect(report.created).toHaveLength(2);
+    expect(report.verbatim).toEqual([]);
+
+    // Every row's source_file is the index path, which the host loads itself.
+    const snapshot = JSON.parse(readFileSync(project.paths.snapshotActive, "utf8")) as { memories: Array<{ id: string; type: string; source_file: string | null }> };
+    expect(snapshot.memories).toHaveLength(2);
+    for (const memory of snapshot.memories) expect(memory.source_file).toBe(sourcePath);
+    const workflowId = snapshot.memories.find((memory) => memory.type === "workflow")!.id;
+
+    const loaded = readActiveSnapshot(project.paths, { spawnWorker: null, checkStale: false })!;
+    const session = selectSessionStartItems({ loaded, host: "claude-code", config: DEFAULT_CONFIG, now: CLI_NOW });
+    expect(session.items).toEqual([]);
+    expect(session.suppressed).toContainEqual({ id: workflowId, kind: "host_loaded", reason: `${sourcePath} is loaded by the host` });
+
+    const beforeModel = await activateBeforeModel({ loaded, lexical: await readLexicalSnapshot(project.paths), prompt: "Should I run the independent test suites in sequence?", lastScopeRef: null, host: "claude-code", config: DEFAULT_CONFIG, now: CLI_NOW });
+    expect(beforeModel.items).toEqual([]);
+    expect(beforeModel.suppressed.filter((entry) => entry.kind === "host_loaded").map((entry) => entry.id).sort()).toEqual([...report.created].sort());
+    expect(snapshotOfDir(dir)).toEqual(before);
+  });
 
   test("without an extraction CLI the bullets become verbatim rows (policy, advise, unconfirmed) that inject at before_model; a later run with a provider retypes them", async () => {
     const dir = writeNotes(project);

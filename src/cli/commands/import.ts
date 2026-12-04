@@ -35,8 +35,8 @@
  * (over the size cap, unreadable) are left alone. MEMORY.md is never imported through this source: Claude Code
  * loads it itself every session. Topic files are not host-loaded, so their rows are injected at session_start /
  * before_model and enforce at before_tool like any other import; a plain `--from <…>/memory/MEMORY.md` import is
- * skipped at session_start / before_model only once `isHostLoadedFile` (src/activation/injection.ts, requested)
- * recognises that path. Nothing under `~/.claude/` is ever written.
+ * skipped at session_start / before_model, since `isHostLoadedFile` (src/activation/injection.ts) recognises that
+ * path (0.6.0-rc.1). Nothing under `~/.claude/` is ever written.
  */
 
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
