@@ -331,10 +331,12 @@ export interface SetScopeInput {
   scopeGlob: string;
   lifecycleTriggers?: readonly LifecycleTrigger[];
   activationClass?: ActivationClass;
-  /** `undefined` keeps the current signature; `null` removes it (signature_key becomes ''). */
+  /** `undefined` keeps the current signature; a signature replaces it, `null` removes it (signature_key becomes ''). Either change also clears signature_precision / side_effect — they described the old signature (0.6.0-rc.4 §1.3). */
   triggerSignature?: TriggerSignature | null;
   /** Canonical key for `triggerSignature`; derived structurally when omitted. */
   signatureKey?: string;
+  /** `undefined` keeps relevant_tools; an array replaces it (memory:edit passes the new signature's tool families), `null` clears it. */
+  relevantTools?: readonly string[] | null;
   /** `undefined` → recomputed from the new scope/signature/summary; `null` → NULL; string → as given. */
   semanticKey?: string | null;
   updatedAt?: string;
@@ -1309,7 +1311,7 @@ export class MemoryRepository {
     return this.requireMemory(id);
   }
 
-  /** Scope / trigger / signature change; recomputes identity_key and (by default) semantic_key. */
+  /** Scope / trigger / signature change; recomputes identity_key and (by default) semantic_key; a signature change forgets the old signature's precision / side effect. */
   setScope(id: string, input: SetScopeInput): MemoryRecord {
     const existing = this.requireMemory(id);
     const lifecycleTriggers = input.lifecycleTriggers ?? existing.lifecycleTriggers;
@@ -1318,6 +1320,7 @@ export class MemoryRepository {
     const signatureKey =
       input.signatureKey ??
       (input.triggerSignature === undefined ? existing.signatureKey : fallbackSignatureKey(triggerSignature));
+    const signatureChanged = input.triggerSignature !== undefined;
     const identityKey = createMemoryIdentityKey({
       type: existing.type,
       summary: existing.summary,
@@ -1341,6 +1344,9 @@ export class MemoryRepository {
             identity_key = $identityKey,
             trigger_signature_json = $triggerSignatureJson,
             signature_key = $signatureKey,
+            relevant_tools_json = $relevantToolsJson,
+            signature_precision = $signaturePrecision,
+            side_effect = $sideEffect,
             semantic_key = $semanticKey,
             updated_at = $updatedAt
         WHERE id = $id
@@ -1353,6 +1359,9 @@ export class MemoryRepository {
         $identityKey: identityKey,
         $triggerSignatureJson: serializeTriggerSignature(triggerSignature),
         $signatureKey: signatureKey,
+        $relevantToolsJson: serializeRelevantTools(input.relevantTools === undefined ? existing.relevantTools : input.relevantTools),
+        $signaturePrecision: signatureChanged ? null : existing.signaturePrecision,
+        $sideEffect: signatureChanged ? null : existing.sideEffect,
         $semanticKey: semanticKey,
         $updatedAt: input.updatedAt ?? this.clock(),
       }
