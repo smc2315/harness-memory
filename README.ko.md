@@ -394,6 +394,7 @@ hm install --host claude --with-embeddings   # 패키지 루트에서 npm instal
 | `hm memory:reject <id> [--note <text>]` | 메모리를 거부한다(선택적으로 메모를 남긴다). |
 | `hm memory:restore <id>` | 거부된 / stale / superseded 메모리를 active로 되돌린다. |
 | `hm memory:enforce <id> <advise\|confirm\|soft_deny\|deny>` | enforcement 수준을 설정한다(사람 편집: 행은 `human`이 된다). |
+| `hm memory:edit <id> --signature <spec> [--scope <glob>] [--triggers <a,b>]` | 저장된 트리거 시그니처를 새 `tool:target:kind:pattern` 스펙으로 좁힌다(`memory:add`와 같은 형식과 V5 / V10 검사); `--scope`와 `--triggers`는 생략하면 행의 현재 값을 유지한다; active 행만 편집한다(먼저 promote / restore). 저장된 행의 내용 편집 중 스펙이 허용하는 유일한 것은 트리거 시그니처다(자동 경로는 행의 텍스트를 편집하지 않는다): 행은 `human`이 되고(TTL 해제) `needs_scope`가 지워지며 옛 시그니처의 precision / side-effect 판정은 버려지고 `relevant_tools`는 새 툴이 제외돼 있었을 때만 넓어진다; 쌍둥이 충돌은 쌍둥이 id를 밝히며 거부된다. 변경 전후 시그니처와 `hm memory:why` 힌트를 출력한다. |
 | `hm memory:history <id>` | 상태 전이, 출처, 그리고 — 한 릴리스 동안 — `legacy_*` 테이블의 v0.5 dream 이력. |
 | `hm memory:export [--out <file>]` | 데이터베이스의 결정적 SQL 덤프(같은 내용 → 같은 바이트). |
 | `hm memory:export-skill [--out <dir>] [--min-confidence <n>] [--min-importance <n>]` | 성숙한 메모리(confidence와 importance가 임계 이상)를 `SKILL.md` 파일로 내보낸다; 기본 디렉터리는 `.harness-memory/skills`. |

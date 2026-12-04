@@ -16,6 +16,7 @@ import { dreamOptions, extractOptions, runDream, runExtract } from "./commands/e
 import { importOptions, runImport } from "./commands/import";
 import { installOptions, runInstall } from "./commands/install";
 import { memoryAddOptions, runMemoryAdd } from "./commands/memory-add";
+import { memoryEditOptions, runMemoryEdit } from "./commands/memory-edit";
 import { memoryExportOptions, memoryExportSkillOptions, runMemoryExport, runMemoryExportSkill } from "./commands/memory-export";
 import { memoryHistoryOptions, memoryTraceOptions, runMemoryHistory, runMemoryTrace } from "./commands/memory-history";
 import { memoryListOptions, runMemoryList } from "./commands/memory-list";
@@ -111,6 +112,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
   { name: "memory:reject", group: "memory", summary: "Reject a candidate memory", usage: "<id> [--note <text>]", options: memoryRejectOptions, run: runMemoryReject },
   { name: "memory:restore", group: "memory", summary: "Restore a superseded or stale memory to active", usage: "<id>", options: memoryRestoreOptions, run: runMemoryRestore },
   { name: "memory:enforce", group: "memory", summary: "Set the enforcement level of a memory (makes it human)", usage: "<id> <advise|confirm|soft_deny|deny>", options: memoryEnforceOptions, run: runMemoryEnforce },
+  { name: "memory:edit", group: "memory", summary: "Narrow a memory's trigger signature (makes it human)", usage: "<id> --signature <spec> [--scope <glob>] [--triggers <a,b>]", options: memoryEditOptions, run: runMemoryEdit },
   { name: "memory:history", group: "memory", summary: "Transitions, provenance and legacy dream history of a memory", usage: "<id>", options: memoryHistoryOptions, run: runMemoryHistory },
   { name: "memory:export", group: "memory", summary: "Deterministic SQL dump of the database", usage: "[--out <file>]", options: memoryExportOptions, run: runMemoryExport },
   { name: "memory:export-skill", group: "memory", summary: "Export mature memories as SKILL.md files", usage: "[--out <dir>] [--min-confidence <n>] [--min-importance <n>]", options: memoryExportSkillOptions, run: runMemoryExportSkill },

@@ -9,12 +9,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import type { MemoryAddReport } from "../src/cli/commands/memory-add";
+import type { MemoryEditReport } from "../src/cli/commands/memory-edit";
 import type { MemoryExportReport, MemoryExportSkillReport } from "../src/cli/commands/memory-export";
 import type { MemoryHistoryReport, MemoryTraceReport } from "../src/cli/commands/memory-history";
 import type { MemoryListReport } from "../src/cli/commands/memory-list";
 import type { MemoryShowReport } from "../src/cli/commands/memory-show";
 import type { MemoryStatsReport } from "../src/cli/commands/memory-stats";
 import type { MemoryTransitionReport } from "../src/cli/commands/memory-transitions";
+import type { MemoryWhyReport } from "../src/cli/commands/memory-why";
 import { TARGET_USER_VERSION } from "../src/core/paths";
 import { hasWriteOp } from "../src/db/meta";
 import { ProvenanceRepository } from "../src/db/repositories/provenance";
@@ -220,6 +222,163 @@ describe("hm memory:promote|demote|reject|restore|enforce", () => {
     expect(recorded).toHaveLength(1);
     expect(recorded[0]!.startsWith(`memory:promote:${id}:${CLI_NOW}:`)).toBe(true);
     expect(await readProject(project, (db) => hasWriteOp(db, recorded[0]!))).toBe(true);
+  });
+});
+
+describe("hm memory:edit", () => {
+  const NPM_TEST = { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm test" } as const;
+  const NPM_TEST_KEY = "bash|command|cmd|npm test";
+  const NARROW_SPEC = "bash:command:regex:-X PUT .*merge_requests/[0-9]+/merge";
+  const NARROW_KEY = "bash|command|regex|-X PUT .*merge_requests/[0-9]+/merge";
+
+  /** One seeded row (the fixture defaults of autoMemory / humanMemory apply to every field not named). */
+  async function seedRow(input: Parameters<MemoryRepository["create"]>[0]): Promise<string> {
+    let id = "";
+    await seedProject(project, (db) => {
+      id = new MemoryRepository(db, { clock: () => CLI_NOW }).create(input).id;
+    });
+    return id;
+  }
+
+  test("narrows the signature in one write: the row becomes human, TTL / precision / side effect / needs_scope are cleared, relevant_tools that already cover the tool are kept and the hooks see the new pattern", async () => {
+    const id = await seedRow(
+      autoMemory({
+        summary: "Merge requests are merged with PUT on the merge endpoint, never PATCH",
+        status: "active",
+        triggerSignature: { tool: "bash", target: "command", pattern_kind: "substring", pattern: "patch-web-server" },
+        signatureKey: "bash|command|substring|patch-web-server",
+        relevantTools: ["bash", "edit"],
+        signaturePrecision: "noun",
+        sideEffect: "write",
+        needsScope: 1,
+        ttlExpiresAt: "2026-12-08T12:00:00.000Z",
+      })
+    );
+
+    const edited = await runHm(project, ["memory:edit", id.slice(0, 8), "--signature", NARROW_SPEC], clockOptions());
+    expect(edited.code).toBe(0);
+    expect(edited.stdout).toContain(`edit: ${id.slice(0, 8)} signature bash:command:substring:patch-web-server → ${NARROW_SPEC}`);
+    expect(edited.stdout).toContain("authority auto → human (ttl cleared)");
+    expect(edited.stdout).toContain("hm memory:why --tool bash");
+
+    const shown = (await runHm(project, ["memory:show", id, "--json"])).json<MemoryShowReport>();
+    expect(shown.memory).toMatchObject({
+      authority: "human",
+      status: "active",
+      ttlExpiresAt: null,
+      revalidateAfter: null,
+      signaturePrecision: null,
+      sideEffect: null,
+      needsScope: 0,
+      activationClass: "event",
+      scopeGlob: "**/*",
+      lifecycleTriggers: ["before_tool"],
+      relevantTools: ["bash", "edit"],
+      signatureKey: NARROW_KEY,
+    });
+    expect(shown.memory.triggerSignature).toEqual({ tool: "bash", target: "command", pattern_kind: "regex", pattern: "-X PUT .*merge_requests/[0-9]+/merge" });
+
+    const hit = (await runHm(project, ["memory:why", "--tool", "Bash", "--target", "curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge", "--json"], clockOptions())).json<MemoryWhyReport>();
+    expect(hit.snapshot.source).toBe("file");
+    expect(hit.decision.activated.map((item) => item.id)).toEqual([id]);
+    const miss = (await runHm(project, ["memory:why", "--tool", "Bash", "--target", "curl https://gitlab.example/api/v4/projects/12/merge_requests", "--json"], clockOptions())).json<MemoryWhyReport>();
+    expect(miss.decision.activated).toEqual([]);
+    expect(miss.decision.suppressed.find((entry) => entry.id === id)?.kind).toBe("signature_mismatch");
+
+    const recorded = await readProject(project, (db) => {
+      const rows = db.exec("SELECT id FROM write_ops WHERE kind = 'memory:edit'");
+      return rows.length === 0 ? [] : rows[0]!.values.map((row) => String(row[0]));
+    });
+    expect(recorded).toHaveLength(1);
+  });
+
+  test("--scope and --triggers are applied with the signature; relevant_tools that excluded the new tool are replaced by its families; --json reports before / after and the key", async () => {
+    const id = await seedRow(
+      autoMemory({ summary: "Never force-push to shared branches", status: "active", triggerSignature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git push" }, signatureKey: "bash|command|cmd|git push", relevantTools: ["edit"] })
+    );
+    const edited = await runHm(project, ["memory:edit", id, "--signature", "bash:command:cmd:git push --force", "--scope", "./src/**", "--triggers", "before_tool,before_model", "--json"], clockOptions());
+    expect(edited.code).toBe(0);
+    const report = edited.json<MemoryEditReport>();
+    expect(report.signature_key).toBe("bash|command|cmd|git push --force");
+    expect(report.before).toMatchObject({ authority: "auto", status: "active", signatureKey: "bash|command|cmd|git push", relevantTools: ["edit"] });
+    expect(report.after).toMatchObject({ authority: "human", status: "active", scopeGlob: "src/**", lifecycleTriggers: ["before_model", "before_tool"], activationClass: "event", signatureKey: "bash|command|cmd|git push --force", relevantTools: ["bash"] });
+  });
+
+  test("refuses a missing --signature (2), an unknown id (1), a V10-broad or V5-unsafe pattern (2), a bad kind (2) and a bad trigger (2), leaving the row untouched", async () => {
+    const id = await seedRow(autoMemory({ summary: "Run pnpm test instead of npm test here", status: "active", triggerSignature: { ...NPM_TEST }, signatureKey: NPM_TEST_KEY }));
+
+    const noSignature = await runHm(project, ["memory:edit", id], clockOptions());
+    expect(noSignature.code).toBe(2);
+    expect(noSignature.stderr).toContain("--signature is required");
+
+    const unknown = await runHm(project, ["memory:edit", "ffffffff", "--signature", "bash:command:cmd:npm test"], clockOptions());
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain("no memory with id ffffffff");
+
+    const broad = await runHm(project, ["memory:edit", id, "--signature", "bash:command:cmd:npm"], clockOptions());
+    expect(broad.code).toBe(2);
+    expect(broad.stderr).toContain("--signature rejected (signature_unspecific)");
+
+    const unsafe = await runHm(project, ["memory:edit", id, "--signature", "bash:command:regex:(a+)+$"], clockOptions());
+    expect(unsafe.code).toBe(2);
+    expect(unsafe.stderr).toContain("--signature rejected (regex_unsafe)");
+
+    const badKind = await runHm(project, ["memory:edit", id, "--signature", "bash:command:fuzzy:abcdefgh"], clockOptions());
+    expect(badKind.code).toBe(2);
+    expect(badKind.stderr).toContain("allowed: cmd, glob, regex, substring");
+
+    expect((await runHm(project, ["memory:edit", id, "--signature", "bash:command:cmd:npm test", "--triggers", "sometimes"], clockOptions())).code).toBe(2);
+    expect((await runHm(project, ["memory:edit"], clockOptions())).code).toBe(2);
+
+    expect(await memoryById(id)).toMatchObject({ authority: "auto", signatureKey: NPM_TEST_KEY });
+  });
+
+  test("a twin collision is refused naming the twin and leaves the row untouched", async () => {
+    let aId = "";
+    let bId = "";
+    await seedProject(project, (db) => {
+      const memories = new MemoryRepository(db, { clock: () => CLI_NOW });
+      aId = memories.create(autoMemory({ summary: "Run pnpm test instead of npm test here", details: "Learned in session one.", status: "active", lifecycleTriggers: ["before_tool"], triggerSignature: { ...NPM_TEST }, signatureKey: NPM_TEST_KEY })).id;
+      bId = memories.create(autoMemory({ summary: "Run pnpm test instead of npm test here", details: "Learned in session two.", status: "active", lifecycleTriggers: ["before_tool", "before_model"], triggerSignature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "pnpm test" }, signatureKey: "bash|command|cmd|pnpm test" })).id;
+    });
+    const dup = await runHm(project, ["memory:edit", bId, "--signature", "bash:command:cmd:npm test"], clockOptions());
+    expect(dup.code).toBe(1);
+    expect(dup.stderr).toContain("already exists by semantic_key");
+    expect(dup.stderr).toContain(aId);
+    expect(await memoryById(bId)).toMatchObject({ authority: "auto", signatureKey: "bash|command|cmd|pnpm test" });
+  });
+
+  test("RF4: only active rows are edited — candidate / stale / superseded / rejected are refused (exit 1, status named, promote / restore hint) and left untouched; a human active row is edited and stays human", async () => {
+    const ids: Record<string, string> = {};
+    await seedProject(project, (db) => {
+      const memories = new MemoryRepository(db, { clock: () => CLI_NOW });
+      for (const status of ["candidate", "stale", "superseded", "rejected"] as const) {
+        ids[status] = memories.create(autoMemory({ status, triggerSignature: { ...NPM_TEST }, signatureKey: NPM_TEST_KEY })).id;
+      }
+      ids.human = memories.create(humanMemory({ lifecycleTriggers: ["before_tool"], triggerSignature: { ...NPM_TEST }, signatureKey: NPM_TEST_KEY })).id;
+    });
+
+    const refuse = async (status: "candidate" | "stale" | "superseded" | "rejected", message: string, hint: string | null) => {
+      const id = ids[status]!;
+      const refused = await runHm(project, ["memory:edit", id, "--signature", "bash:command:cmd:npm test --coverage"], clockOptions());
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain(`error: memory ${id.slice(0, 8)} ${message}`);
+      if (hint === null) expect(refused.stderr).not.toContain("hint:");
+      else expect(refused.stderr).toContain(`hint: ${hint} ${id}`);
+      expect(await memoryById(id)).toMatchObject({ status, authority: "auto", signatureKey: NPM_TEST_KEY });
+    };
+    await refuse("candidate", "is candidate: promote it first", "hm memory:promote");
+    await refuse("stale", "is stale: restore it first", "hm memory:restore");
+    await refuse("superseded", "is superseded and cannot be edited", null);
+    await refuse("rejected", "is rejected and cannot be edited", null);
+    const editOps = await readProject(project, (db) => Number(db.exec("SELECT COUNT(*) FROM write_ops WHERE kind = 'memory:edit'")[0]!.values[0]![0]));
+    expect(editOps).toBe(0);
+
+    const human = await runHm(project, ["memory:edit", ids.human!, "--signature", "bash:command:cmd:npm test --coverage"], clockOptions());
+    expect(human.code).toBe(0);
+    expect(human.stdout).toContain("authority human → human");
+    expect(human.stdout).not.toContain("(ttl cleared)");
+    expect(await memoryById(ids.human!)).toMatchObject({ authority: "human", status: "active", ttlExpiresAt: null, relevantTools: null, needsScope: 0, activationClass: "event", signatureKey: "bash|command|cmd|npm test --coverage" });
   });
 });
 

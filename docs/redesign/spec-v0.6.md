@@ -522,7 +522,7 @@ E  queue 파일 삭제; 남은 자격 에피소드가 있으면 B로(실행당 �
 
 ## 11. CLI 표면과 리뷰 UX
 
-바이너리 `harness-memory`(별칭 `hm`), 직접 디스패치, 모든 명령에 `--json`, `--db`; 33개 명령 + 기존 `eval:*`(`episodes:*`/`queue *`는 `queue` 하나로 합치고 `memory:edit`·`proposals:withdraw`·`bench:hook`은 두지 않는다).
+바이너리 `harness-memory`(별칭 `hm`), 직접 디스패치, 모든 명령에 `--json`, `--db`; 34개 명령 + 기존 `eval:*`(`episodes:*`/`queue *`는 `queue` 하나로 합치고 `proposals:withdraw`·`bench:hook`은 두지 않는다). `memory:edit`은 0.6.0-rc.4부터 한 가지 편집만 허용한다 — 저장된 트리거 시그니처를 좁히는 `--signature`(선택 `--scope`/`--triggers`; active 행만); 그 편집으로 행은 `human`이 된다. 자동 경로는 여전히 어떤 텍스트도 편집하지 않는다.
 
 | 그룹 | 명령 |
 |---|---|

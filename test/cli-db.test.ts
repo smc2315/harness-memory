@@ -125,12 +125,12 @@ describe("hm snapshot:rebuild", () => {
 });
 
 describe("hm dispatcher", () => {
-  test("registers the 34 commands (spec §11 plus recall); only eval:live (a later release) is not in this build", async () => {
-    expect(COMMANDS).toHaveLength(34);
-    expect(new Set(COMMANDS.map((command) => command.name)).size).toBe(34);
+  test("registers the 35 commands (spec §11 plus recall and memory:edit); only eval:live (a later release) is not in this build", async () => {
+    expect(COMMANDS).toHaveLength(35);
+    expect(new Set(COMMANDS.map((command) => command.name)).size).toBe(35);
     const notInBuild = COMMANDS.filter((command) => command.run === undefined).map((command) => command.name);
     expect(notInBuild).toEqual(["eval:live"]);
-    expect(implementedCommands()).toHaveLength(33);
+    expect(implementedCommands()).toHaveLength(34);
     const help = await runHm(project, ["--help"]);
     expect(help.code).toBe(0);
     for (const command of COMMANDS) expect(help.stdout).toContain(command.name);
