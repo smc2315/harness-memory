@@ -17,7 +17,7 @@
  *       proposals close as expired(full_autonomy), and each resolution / activation runs in its own SAVEPOINT (a throw
  *       costs that row and lands in sweptErrors). Runs before (2)/(3) so a candidate that passes today is activated
  *       rather than expired.
- *   (2) TTL: correction / failure_resolution auto rows open a `revalidate` proposal, other auto rows → stale(ttl_expired)
+ *   (2) TTL: correction / failure_resolution auto rows open a `revalidate` proposal — except, under `full`, a never-fired single-episode row with no open revalidate proposal, which goes stale(ttl_expired) directly (0.6.0-rc.4 §5.1) — other auto rows → stale(ttl_expired)
  *   (3) auto candidates older than retention.candidate_days → rejected(expiry); proposals past expires_at → expired
  *       (an expired revalidate stales its row)
  *   (5) auto↔auto near-duplicates (Jaccard ≥ 0.8 or cosine ≥ 0.92) → `merge` proposal only
@@ -99,6 +99,8 @@ export interface DreamReport {
   downgraded: string[];
   revalidateProposals: string[];
   staled: string[];
+  /** 0.6.0-rc.4 §5.1 (`full` only): never-fired single-episode correction / failure_resolution rows staled at their TTL instead of getting a revalidate proposal. */
+  staledUnused: string[];
   rejectedCandidates: string[];
   expiredProposals: string[];
   staledByExpiry: string[];
@@ -433,8 +435,18 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
 
 function ttlExpiry(db: SqlJsDatabase, repository: MemoryRepository, config: HarnessConfig, now: string, report: DreamReport): boolean {
   let changed = false;
+  const proposals = new ProposalRepository(db);
   for (const memory of repository.list({ authority: "auto", status: "active", ttlExpiredBefore: now })) {
     if (memory.knowledgeKind === "correction" || memory.knowledgeKind === "failure_resolution") {
+      // 0.6.0-rc.4 §5.1: under `full` nobody reads the revalidate proposal, and a never-fired row resting on one evidence
+      // episode has no second signal to wait for — stale it now (status_reason ttl_expired keeps the reinforce edge open).
+      // A revalidate proposal already open (from before the level flipped) runs to its own expiry instead.
+      if (config.autonomy_level === "full" && memory.fireCount === 0 && memory.evidenceCount <= 1 && proposals.findOpen("revalidate", memory.id, null) === null) {
+        transitionMemory(db, { memoryId: memory.id, to: "stale", actor: "expiry", reason: "ttl_expired (never fired, single episode)", now, statusReason: "ttl_expired" });
+        report.staledUnused.push(memory.id);
+        changed = true;
+        continue;
+      }
       const opened = openOrSupportProposal(db, {
         kind: "revalidate",
         targetMemoryId: memory.id,
@@ -904,6 +916,7 @@ export async function runDream(db: SqlJsDatabase, options: DreamOptions): Promis
     downgraded: [],
     revalidateProposals: [],
     staled: [],
+    staledUnused: [],
     rejectedCandidates: [],
     expiredProposals: [],
     staledByExpiry: [],

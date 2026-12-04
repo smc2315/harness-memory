@@ -68,8 +68,11 @@ async function dream(now: string, extra: Partial<Parameters<typeof runDream>[1]>
 }
 
 describe("(k) TTL and candidate expiry", () => {
-  test("a correction row reaching its TTL gets a revalidate proposal; the proposal's expiry stales it", async () => {
+  test("a fired correction row (fire_count 1) reaching its TTL gets a revalidate proposal under full; the proposal's expiry stales it", async () => {
     const row = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), lifecycleTriggers: ["before_tool"], summary: "Correction row" }));
+    // One fire on day 1: last_fired_at + 14 d lies inside the TTL, so extendTtlOnFire changes nothing; fire_count is 1.
+    memories.recordFire(row.id, { at: isoPlus(T0, { days: 1 }) });
+    expect(memories.getById(row.id)).toMatchObject({ fireCount: 1, evidenceCount: 0 });
     const before = await dream(isoPlus(T0, { days: 29 }));
     expect(before.noop).toBe(true);
     expect(before.wrote).toBe(true);
@@ -79,6 +82,7 @@ describe("(k) TTL and candidate expiry", () => {
     expect(atTtl.noop).toBe(false);
     expect(atTtl.id).toBe(`dream:${isoPlus(T0, { days: 31 })}`);
     expect(atTtl.report.revalidateProposals).toHaveLength(1);
+    expect(atTtl.report.staledUnused).toEqual([]);
     expect(memories.getById(row.id)?.status).toBe("active");
     const proposal = new ProposalRepository(db).getById(atTtl.report.revalidateProposals[0]!)!;
     expect(proposal).toMatchObject({ kind: "revalidate", targetMemoryId: row.id, createdBy: "consolidator", status: "open" });
@@ -96,6 +100,88 @@ describe("(k) TTL and candidate expiry", () => {
     expect(stale.statusReason).toBe("ttl_expired");
     expect(new TransitionRepository(db).listForMemory(row.id)).toEqual([expect.objectContaining({ toStatus: "stale", actor: "expiry", proposalId: proposal.id })]);
     expect(new MetaRepository(db).get(META_KEYS.lastDreamAt)).toBe(isoPlus(T0, { days: 62 }));
+  });
+
+  test("0.6.0-rc.4 §5.1: under full a never-fired single-episode correction row goes stale(ttl_expired) at its TTL — no proposal, actor expiry, reported as staledUnused", async () => {
+    const row = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), lifecycleTriggers: ["before_tool"], summary: "Never-fired correction row" }));
+    expect(memories.getById(row.id)).toMatchObject({ fireCount: 0, evidenceCount: 0 });
+    const before = await dream(isoPlus(T0, { days: 29 }));
+    expect(before.noop).toBe(true);
+    expect(memories.getById(row.id)?.status).toBe("active");
+
+    const atTtl = await dream(isoPlus(T0, { days: 31 }));
+    expect(atTtl.noop).toBe(false);
+    expect(atTtl.report.staledUnused).toEqual([row.id]);
+    expect(atTtl.report.staled).toEqual([]);
+    expect(atTtl.report.revalidateProposals).toEqual([]);
+    expect(memories.getById(row.id)).toMatchObject({ status: "stale", statusReason: "ttl_expired", authority: "auto", contested: 0, openProposalId: null });
+    expect(new ProposalRepository(db).countOpen()).toBe(0);
+    expect(new TransitionRepository(db).listForMemory(row.id)).toEqual([
+      expect.objectContaining({ fromStatus: "active", toStatus: "stale", actor: "expiry", reason: "ttl_expired (never fired, single episode)", proposalId: null, createdAt: isoPlus(T0, { days: 31 }) }),
+    ]);
+
+    // status_reason ttl_expired keeps the reinforce edge open (transitions.ts:64): a later reinforce can revive the row.
+    transitionMemory(db, { memoryId: row.id, to: "active", actor: "auto_rule", reason: "reinforce", now: isoPlus(T0, { days: 32 }) });
+    expect(memories.getById(row.id)?.status).toBe("active");
+  });
+
+  test("0.6.0-rc.4 §5.1: the gate's boundaries — evidence_count 1 and a before_model-only row take the direct path, evidence_count 2 keeps the revalidate grace, failure_resolution counts like correction", async () => {
+    const single = memories.create(autoMemory({ status: "active", knowledgeKind: "failure_resolution", ttlExpiresAt: isoPlus(T0, { days: 30 }), summary: "Single-episode failure resolution" }));
+    memories.updateDerived(single.id, { evidenceScore: 2, evidenceCount: 1, distinctSessionCount: 1 });
+    const injectedOnly = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), lifecycleTriggers: ["before_model"], summary: "Correction delivered by before_model only" }));
+    memories.updateDerived(injectedOnly.id, { evidenceScore: 1, evidenceCount: 1, distinctSessionCount: 1 });
+    const reinforced = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), summary: "Correction reinforced by a second episode" }));
+    memories.updateDerived(reinforced.id, { evidenceScore: 2, evidenceCount: 2, distinctSessionCount: 2 });
+
+    const atTtl = await dream(isoPlus(T0, { days: 31 }));
+    expect([...atTtl.report.staledUnused].sort()).toEqual([single.id, injectedOnly.id].sort());
+    expect(atTtl.report.staled).toEqual([]);
+    expect(atTtl.report.revalidateProposals).toHaveLength(1);
+    expect(new ProposalRepository(db).getById(atTtl.report.revalidateProposals[0]!)).toMatchObject({ kind: "revalidate", targetMemoryId: reinforced.id, status: "open" });
+    expect(memories.getById(single.id)).toMatchObject({ status: "stale", statusReason: "ttl_expired" });
+    expect(memories.getById(injectedOnly.id)).toMatchObject({ status: "stale", statusReason: "ttl_expired" });
+    expect(memories.getById(reinforced.id)).toMatchObject({ status: "active", contested: 1 });
+  });
+
+  test("0.6.0-rc.4 §5.1: a revalidate proposal already open when the level flips to full runs to its own expiry and stales the row then (the gate yields to it)", async () => {
+    const row = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), lifecycleTriggers: ["before_tool"], summary: "Never-fired correction row whose TTL passed under standard" }));
+    expect(memories.getById(row.id)).toMatchObject({ fireCount: 0, evidenceCount: 0 });
+
+    // Under standard the TTL opens the review-visible proposal (expires 30 d later: retention.proposal_days).
+    const underStandard = await dream(isoPlus(T0, { days: 31 }), { config: { ...DEFAULT_CONFIG, autonomy_level: "standard" } });
+    expect(underStandard.report.revalidateProposals).toHaveLength(1);
+    expect(underStandard.report.staledUnused).toEqual([]);
+    const proposalId = underStandard.report.revalidateProposals[0]!;
+    expect(new ProposalRepository(db).getById(proposalId)).toMatchObject({ kind: "revalidate", targetMemoryId: row.id, status: "open", expiresAt: isoPlus(T0, { days: 61 }) });
+
+    // The level flips to full (the default): the open proposal exempts the row — no direct stale, nothing re-proposed.
+    const underFull = await dream(isoPlus(T0, { days: 32 }));
+    expect(underFull.report.staledUnused).toEqual([]);
+    expect(underFull.report.staled).toEqual([]);
+    expect(underFull.report.revalidateProposals).toEqual([]);
+    expect(memories.getById(row.id)).toMatchObject({ status: "active", contested: 1, openProposalId: proposalId });
+    expect(new ProposalRepository(db).getById(proposalId)?.status).toBe("open");
+
+    // The proposal's own expiry stales the row (expireProposals), exactly as under standard.
+    const afterProposalExpiry = await dream(isoPlus(T0, { days: 62 }));
+    expect(afterProposalExpiry.report.staledUnused).toEqual([]);
+    expect(afterProposalExpiry.report.expiredProposals).toEqual([proposalId]);
+    expect(afterProposalExpiry.report.staledByExpiry).toEqual([row.id]);
+    expect(memories.getById(row.id)).toMatchObject({ status: "stale", statusReason: "ttl_expired", contested: 0, openProposalId: null });
+    expect(new TransitionRepository(db).listForMemory(row.id)).toEqual([
+      expect.objectContaining({ fromStatus: "active", toStatus: "stale", actor: "expiry", reason: "revalidate proposal expired", proposalId }),
+    ]);
+  });
+
+  test.each(["standard", "shadow", "off"] as const)("0.6.0-rc.4 §5.1: under %s the never-fired single-episode row still gets the revalidate proposal", async (level) => {
+    const config: HarnessConfig = { ...DEFAULT_CONFIG, autonomy_level: level };
+    const row = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), summary: `Never-fired correction row under ${level}` }));
+    const atTtl = await dream(isoPlus(T0, { days: 31 }), { config });
+    expect(atTtl.report.revalidateProposals).toHaveLength(1);
+    expect(atTtl.report.staledUnused).toEqual([]);
+    expect(atTtl.report.staled).toEqual([]);
+    expect(memories.getById(row.id)).toMatchObject({ status: "active", contested: 1 });
+    expect(new ProposalRepository(db).getById(atTtl.report.revalidateProposals[0]!)).toMatchObject({ kind: "revalidate", targetMemoryId: row.id, status: "open", expiresAt: isoPlus(T0, { days: 61 }) });
   });
 
   test("a convention row goes stale(ttl_expired) directly at 7 d", async () => {

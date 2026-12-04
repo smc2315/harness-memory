@@ -254,6 +254,8 @@ describe("decideProposal", () => {
 
   test("rejecting a revalidate by a human stales the row as ttl_expired and the next dream does not re-propose it", async () => {
     const target = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), summary: "Correction whose TTL ran out" }));
+    // 0.6.0-rc.4 §5.1: under the default `full` a never-fired single-episode row would stale directly at its TTL; one fire keeps the revalidate path this test is about.
+    memories.recordFire(target.id, { at: isoPlus(T0, { days: 1 }) });
     const atTtl = await dream(isoPlus(T0, { days: 31 }));
     expect(atTtl.report.revalidateProposals).toHaveLength(1);
     const proposalId = atTtl.report.revalidateProposals[0]!;

@@ -191,7 +191,7 @@ describe("hm extract / hm dream", () => {
     expect(missing.stderr).toContain("no database");
 
     await seedProject(project, (db) => {
-      // A convention row: an expired TTL stales it (correction rows get a revalidate proposal instead, §5.8).
+      // A convention row: an expired TTL stales it (correction rows get a revalidate proposal instead, §5.8, or stale directly under full when never fired (rc.4 §5.1)).
       new MemoryRepository(db, { clock: () => CLI_NOW }).create(autoMemory({ summary: "Expired auto row for dream", status: "active", knowledgeKind: "convention", ttlExpiresAt: "2026-11-01T00:00:00.000Z" }));
     });
     const dream = await runHm(project, ["dream", "--json"], clockOptions(CLI_NOW, { seams: { provider: null } }));
@@ -204,12 +204,39 @@ describe("hm extract / hm dream", () => {
     expect(text.stdout).toContain("dream:");
   });
 
+  test("0.6.0-rc.4 §5.1: hm dream reports never-fired single-episode correction rows as staledUnused; memory:history prints the reason", async () => {
+    const ids: string[] = [];
+    await seedProject(project, (db) => {
+      const memories = new MemoryRepository(db, { clock: () => CLI_NOW });
+      ids.push(memories.create(autoMemory({ summary: "Never-fired correction row for dream", status: "active", knowledgeKind: "correction", ttlExpiresAt: "2026-11-01T00:00:00.000Z" })).id);
+      ids.push(memories.create(autoMemory({ summary: "Second never-fired correction row for dream", status: "active", knowledgeKind: "failure_resolution", ttlExpiresAt: "2026-11-02T00:00:00.000Z" })).id);
+    });
+    const dream = await runHm(project, ["dream", "--json"], clockOptions(CLI_NOW, { seams: { provider: null } }));
+    expect(dream.code).toBe(0);
+    const result = dream.json<WorkerResult>();
+    expect([...result.dream!.staledUnused].sort()).toEqual([...ids].sort());
+    expect(result.dream!.staled).toEqual([]);
+    expect(result.dream!.revalidateProposals).toEqual([]);
+    const row = await readProject(project, (db) => new MemoryRepository(db).getById(ids[0]!));
+    expect(row).toMatchObject({ status: "stale", statusReason: "ttl_expired" });
+
+    // Nothing is left for the next run: the first line carries no "staled unused" part.
+    const text = await runHm(project, ["dream"], clockOptions(CLI_NOW, { seams: { provider: null } }));
+    expect(text.stdout).toContain("dream:");
+    expect(text.stdout).not.toContain("staled unused");
+
+    const history = await runHm(project, ["memory:history", ids[0]!]);
+    expect(history.code).toBe(0);
+    expect(history.stdout).toContain("active → stale  by expiry  ttl_expired (never fired, single episode)");
+  });
+
   test("renderDreamReport counts the full sweep's activations, supersedes, closed proposals and per-row errors on one line", () => {
     const report: DreamReport = {
       ttlExtended: [],
       downgraded: [],
       revalidateProposals: [],
       staled: ["m-stale"],
+      staledUnused: [],
       rejectedCandidates: [],
       expiredProposals: [],
       staledByExpiry: [],
@@ -226,6 +253,8 @@ describe("hm extract / hm dream", () => {
     };
     const lines = renderDreamReport(report);
     expect(lines[0]).toContain("staled 1");
+    expect(lines[0]).not.toContain("staled unused");
+    expect(renderDreamReport({ ...report, staledUnused: ["m-unused"] })[0]).toContain("staled 1, staled unused: 1");
     expect(lines[3]).toBe("  full sweep: activated 2, superseded 1, proposals closed 1, errors 1");
     expect(lines.slice(4)).toEqual(["  error: ttl: disk full"]);
   });
