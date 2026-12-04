@@ -10,6 +10,7 @@
 
 import { toolGlobFamilies } from "../activation/tool-vocabulary";
 import { DEFAULT_TTL, type HarnessConfig, type TtlConfig } from "../core/config";
+import { tierTtlDays } from "../core/ttl";
 import {
   PRE_TOOL_HOOKED_FAMILIES,
   isGlobalScope,
@@ -43,21 +44,11 @@ export const KNOWLEDGE_TTL_DAYS = DEFAULT_TTL.knowledge_days;
 /** 0.6.0-rc.3's TTL of a `task`-horizon row; since 0.6.0-rc.4 the live value is `config.ttl.task_days`. */
 export const TASK_TTL_DAYS = DEFAULT_TTL.task_days;
 
-/** correction / failure_resolution → ttl.correction_days, everything else → ttl.convention_days (src/promotion/revalidate.ts reads the same block). */
-export function baseTtlDays(kind: KnowledgeKind | null | undefined, ttl: TtlConfig): number {
-  return kind === "correction" || kind === "failure_resolution" ? ttl.correction_days : ttl.convention_days;
-}
-
 /**
- * TTL (days) decideTier gives a row it activates: horizon `task` → ttl.task_days whatever the type; decision /
- * architecture_constraint → ttl.knowledge_days; everything else → baseTtlDays(kind, ttl). `revalidate_after` is half of
- * it. A null / undefined horizon is unknown and read as durable (rows from before migration 023).
+ * The TTL day counts live in the dependency-free src/core/ttl.ts since 0.6.0-rc.4 (the hook-side scorer shares them);
+ * re-exported here so `import { tierTtlDays } from "./authority"` keeps working for the promotion layer and its tests.
  */
-export function tierTtlDays(kind: KnowledgeKind | null | undefined, horizon: Horizon | null | undefined, type: MemoryType, ttl: TtlConfig): number {
-  if (horizon === "task") return ttl.task_days;
-  if (type === "decision" || type === "architecture_constraint") return ttl.knowledge_days;
-  return baseTtlDays(kind, ttl);
-}
+export { baseTtlDays, tierTtlDays } from "../core/ttl";
 
 export function addDays(iso: string, days: number): string {
   const time = new Date(iso).getTime();

@@ -3,7 +3,8 @@
  *
  * - ttlDays(v) = min(ttl.max_days, ttl.convention_days · 2^v) with v = validation_count = evidence_count − 1
  * - baseTtlDays(kind) = ttl.correction_days for correction / failure_resolution, else ttl.convention_days; tierTtlDays(kind,
- *   horizon, type) (./authority) is ttl.knowledge_days for decision / architecture_constraint, else baseTtlDays(kind)
+ *   horizon, type) is ttl.knowledge_days for decision / architecture_constraint, else baseTtlDays(kind) — both, with
+ *   trustMultiplier, live in the dependency-free src/core/ttl.ts (0.6.0-rc.4) and are re-exported here
  * - a reinforce never shrinks a TTL: ttl_expires_at = max(existing, now + max(ttlDays(v), tierTtlDays(kind, horizon, type))) —
  *   a reinforced decision / architecture_constraint row gets at least knowledge_days (0.6.0-rc.4 design §5.2)
  * - a fire extends it: ttl_expires_at = max(existing, last_fired_at + ttl.fire_extension_days)
@@ -16,9 +17,12 @@
 import type { Database as SqlJsDatabase } from "sql.js";
 
 import { DEFAULT_TTL, type TtlConfig } from "../core/config";
-import type { Authority, Horizon, KnowledgeKind } from "../core/vocabulary";
+import { tierTtlDays } from "../core/ttl";
+import type { Horizon } from "../core/vocabulary";
 import { MemoryRepository, type MemoryRecord } from "../memory/repository";
-import { tierTtlDays } from "./authority";
+
+/** The pure day-count / trust helpers (src/core/ttl.ts); the promotion barrel exports them from here as before. */
+export { baseTtlDays, trustMultiplier } from "../core/ttl";
 
 /** 0.6.0-rc.3's constants, kept exported as the defaults; the live values come from `config.ttl` (0.6.0-rc.4 design §5.2). */
 export const TTL_BASE_DAYS = DEFAULT_TTL.convention_days;
@@ -34,23 +38,6 @@ export function ttlDays(validationCount: number, ttl: TtlConfig): number {
   const v = Math.max(0, Math.floor(validationCount));
 
   return Math.min(ttl.max_days, ttl.convention_days * 2 ** v);
-}
-
-export function baseTtlDays(kind: KnowledgeKind | null | undefined, ttl: TtlConfig): number {
-  return kind === "correction" || kind === "failure_resolution" ? ttl.correction_days : ttl.convention_days;
-}
-
-/** §6.4: human 1.0; auto 0.65 (never revalidated), 0.8 (once), 0.95 (twice or more). */
-export function trustMultiplier(authority: Authority, validationCount: number): number {
-  if (authority === "human") {
-    return 1;
-  }
-
-  if (validationCount <= 0) {
-    return 0.65;
-  }
-
-  return validationCount === 1 ? 0.8 : 0.95;
 }
 
 export function addDays(iso: string, days: number): string {

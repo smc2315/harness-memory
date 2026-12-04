@@ -1,6 +1,6 @@
 import type { MemoryType } from "../db/schema/types";
 import type { ListMemoriesInput, MemoryRecord } from "../memory";
-import { trustMultiplier } from "../promotion/revalidate";
+import { trustMultiplier } from "../core/ttl";
 import type { SummaryRepository } from "../retrieval/summary-repository";
 
 import type { AuditLogger } from "../audit/logger";

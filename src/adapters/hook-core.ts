@@ -16,7 +16,7 @@ import { decideBeforeTool } from "../activation/before-tool";
 import type { InjectedItem } from "../activation/injection";
 import { readRecallSnapshot } from "../activation/recall";
 import { buildDigestMessage, selectSessionStartItems } from "../activation/session-start";
-import { buildRememberNotice } from "../promotion/remember";
+import { buildRememberNotice } from "../core/remember";
 import {
   defaultSpawnWorker,
   readActiveSnapshot,
