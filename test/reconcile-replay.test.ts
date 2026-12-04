@@ -57,14 +57,14 @@ beforeEach(async () => {
   memories = new MemoryRepository(db, { clock: () => REPLAY_NOW });
 });
 
-/** A bare failure turn: prompt + tool_fail without resolution (evidence_weight 1). */
-function bareFailureLines(turnKey: string, seqBase: number): LedgerLine[] {
+/** A bare failure turn: prompt + tool_fail without resolution (evidence_weight 1); `command` is the failing line a claim's signature must match (V13). */
+function bareFailureLines(turnKey: string, seqBase: number, command = "npm test", programToken = "pm test"): LedgerLine[] {
   return [
     promptLine("run the tests", { seq: seqBase, turn_key: turnKey }),
-    toolFailLine("npm test", "Exit code 1\nnpm ERR! Missing script: \"test\"", {
+    toolFailLine(command, "Exit code 1\nnpm ERR! Missing script: \"test\"", {
       seq: seqBase + 1,
       turn_key: turnKey,
-      program_token: "pm test",
+      program_token: programToken,
       exit_code: 1,
       failure_class: "exit_1",
     }),
@@ -434,12 +434,12 @@ describe("(f') standard: propose_supersede needs two sessions to replace an auto
 describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidate resolves at extraction; an active target keeps the two-session rule", () => {
   const sessionA = (turnKey = "p2") => descriptorFromLines(s02, { sessionId: "session-a", turnKey });
 
-  /** A second, unrelated claim of the same run (its own signature, no shared aliases): a plain tier candidate. */
+  /** A second, unrelated claim of the same run (its own regex over the failing npm test line — V13 evidence that twins with nothing; no shared aliases): a plain tier candidate. */
   const plainPitfall = (pattern: string, summary: string) =>
     factFixture({
       summary,
       details: "The npm scripts are not maintained in this workspace; pnpm carries the workspace flags.",
-      trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern },
+      trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern },
       knowledge_kind: "failure_resolution",
       evidence_refs: ["e2", "e4"],
       aliases: [],
@@ -471,7 +471,8 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
 
   /**
    * The correction end of a chain T0 ← T ← R: a later claim against the replacement itself, with its own text and a
-   * signature s02 never ran (the validator refuses one that matches the command that resolved the failure).
+   * signature of another kind over the failing npm test line — V13 needs the evidence, V12 refuses the resolving pnpm
+   * test, and regex keys twin only on equality (signatureKeysTwin), so R never folds into T.
    */
   function chainFact(targetId: string): ExtractionFact {
     return factFixture({
@@ -479,7 +480,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
       target_memory_id: targetId,
       summary: "Use pnpm vitest run for the suite; yarn test is not wired up in this repository.",
       details: "yarn has no scripts here; the direct vitest command is what CI runs.",
-      trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "yarn test" },
+      trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "^npm\\s+test\\b" },
       knowledge_kind: "failure_resolution",
       evidence_refs: ["e2", "e4"],
       confidence: 0.9,
@@ -487,14 +488,14 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
     });
   }
 
-  /** One hop further up the same chain (T0 ← T ← R ← S): a claim against the correction itself, with a third text and signature. */
+  /** One hop further up the same chain (T0 ← T ← R ← S): a claim against the correction itself, with a third text and its own regex over the failing npm test line. */
   function upperChainFact(targetId: string): ExtractionFact {
     return factFixture({
       action: "propose_supersede",
       target_memory_id: targetId,
       summary: "Start the suite through pnpm vitest run --project unit; bun test ignores the vitest config in this repository.",
       details: "bun's runner does not read vitest.config.ts; CI runs the pnpm script with the unit project.",
-      trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "bun test" },
+      trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "^npm\\s+test$" },
       knowledge_kind: "failure_resolution",
       evidence_refs: ["e2", "e4"],
       confidence: 0.9,
@@ -874,7 +875,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
     const two = applyRun(db, {
       descriptor,
       lines,
-      output: outputFixture([{ ...supersedeFact(target.id), evidence_refs: ["e2"] }]),
+      output: outputFixture([{ ...supersedeFact(target.id), evidence_refs: ["e2"], trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git status" } }]),
       now: isoPlus(REPLAY_NOW, { hours: 1 }),
     });
     expect(two.op.report.outcomes[0]).toMatchObject({ outcome: "superseded_proposed" });
@@ -902,7 +903,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
       lines: s02,
       output: outputFixture([
         { ...supersedeFact(target.id), action: "reinforce", target_memory_id: replacement.id },
-        plainPitfall("npm run build", "Build with pnpm build; npm run build lacks the workspace flags."),
+        plainPitfall("^npm\\s+test\\b", "Build with pnpm build; npm run build lacks the workspace flags."),
       ]),
       now: isoPlus(REPLAY_NOW, { hours: 1 }),
     });
@@ -930,7 +931,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
     const run = applyRun(db, {
       descriptor: sessionA(),
       lines: s02,
-      output: outputFixture([supersedeFact(target.id), plainPitfall("npm run build", "Build with pnpm build; npm run build lacks the workspace flags.")]),
+      output: outputFixture([supersedeFact(target.id), plainPitfall("^npm\\s+test\\b", "Build with pnpm build; npm run build lacks the workspace flags.")]),
       config: capped,
     });
     const [resolution, parked] = run.op.report.outcomes;
@@ -947,7 +948,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
     const later = applyRun(db, {
       descriptor: descriptorFromLines(s02, { sessionId: "session-c", turnKey: "p2c" }),
       lines: s02,
-      output: outputFixture([plainPitfall("yarn lint", "Lint via pnpm lint; yarn lint is not configured for this project.")]),
+      output: outputFixture([plainPitfall("^npm\\s+test$", "Lint via pnpm lint; yarn lint is not configured for this project.")]),
       now: isoPlus(REPLAY_NOW, { hours: 1 }),
       config: capped,
     });
@@ -979,7 +980,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
       lines: s02,
       output: outputFixture([
         ...(targetAt === 0 ? facts : [facts[1]!, facts[0]!]),
-        plainPitfall("npm run build", "Build with pnpm build; npm run build lacks the workspace flags."),
+        plainPitfall("^npm\\s+test\\b", "Build with pnpm build; npm run build lacks the workspace flags."),
       ]),
       config: capped,
     });
@@ -1928,7 +1929,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     expect(new ProposalRepository(db).countOpen()).toBe(0);
 
     const standardLines = protectedPushLines("p94s", 9450);
-    const standard = applyRun(db, { descriptor: descriptorFromLines(standardLines, { sessionId: "session-std", turnKey: "p94s" }), lines: standardLines, output: outputFixture([policyFact("git push --force", "Open a pull request for every change; force-pushing is not allowed here.")]), config: STANDARD, now: isoPlus(REPLAY_NOW, { hours: 1 }) });
+    const standard = applyRun(db, { descriptor: descriptorFromLines(standardLines, { sessionId: "session-std", turnKey: "p94s" }), lines: standardLines, output: outputFixture([{ ...policyFact("git push origin main", "Open a pull request for every change; force-pushing is not allowed here."), trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "^git push origin main$" } }]), config: STANDARD, now: isoPlus(REPLAY_NOW, { hours: 1 }) });
     const parked = standard.op.report.created[0]!;
     expect(standard.op.report.activated).toEqual([]);
     expect(standard.op.report.outcomes[0]?.detail).toContain("tier=candidate:type");
@@ -1969,7 +1970,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
       factFixture({
         summary,
         details: "Recorded from the session's decision marker; the episode holds no failure and no correction.",
-        trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern },
+        trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern },
         confidence: 0.8,
         knowledge_kind: "convention",
         evidence_refs: ["e2"],
@@ -1982,7 +1983,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     const full = applyRun(db, {
       descriptor,
       lines,
-      output: outputFixture([rulePitfall("npm test", "Run the suite with pnpm test; npm test has no scripts in this workspace.")]),
+      output: outputFixture([rulePitfall("^pnpm\\s+test\\b", "Run the suite with pnpm test; npm test has no scripts in this workspace.")]),
     });
     const id = full.op.report.created[0]!;
     expect(full.op.report.activated).toEqual([id]);
@@ -2010,7 +2011,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     const standard = applyRun(db, {
       descriptor: descriptorFromLines(standardLines, { sessionId: "session-dec-rule-std", turnKey: "p103" }),
       lines: standardLines,
-      output: outputFixture([rulePitfall("npm run build", "Build with pnpm build; npm run build lacks the workspace flags.")]),
+      output: outputFixture([rulePitfall("^pnpm\\s+test$", "Build with pnpm build; npm run build lacks the workspace flags.")]),
       config: STANDARD,
       now: isoPlus(REPLAY_NOW, { hours: 1 }),
     });
@@ -2035,7 +2036,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
         factFixture({
           summary: "Use pnpm test for the suite in this workspace; npm test has no scripts here.",
           details: "Recorded from the session's decision marker; the episode holds no failure and no correction.",
-          trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm test" },
+          trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "^pnpm\\s+test\\b" },
           confidence: 0.8,
           knowledge_kind: "failure_resolution",
           evidence_refs: ["e2"],
@@ -2066,7 +2067,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
 
     // Run 2 (another session, same day): the next decision meets the knowledge cap — the counter was rebuilt from
     // today's transitions — while a pitfall still finds the rule budget untouched.
-    const second = bareFailureLines("p98", 9800);
+    const second = bareFailureLines("p98", 9800, "npm run build", "pm build");
     const two = applyRun(db, {
       descriptor: descriptorFromLines(second, { sessionId: "session-k2", turnKey: "p98" }),
       lines: second,
@@ -2086,7 +2087,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     expect(memories.getById(decisionId)?.status).toBe("candidate");
 
     // Run 3: both budgets are spent for the day; neither row activates, each for its own reason.
-    const third = bareFailureLines("p99", 9900);
+    const third = bareFailureLines("p99", 9900, "yarn lint", "pm lint");
     const three = applyRun(db, {
       descriptor: descriptorFromLines(third, { sessionId: "session-k3", turnKey: "p99" }),
       lines: third,
@@ -2101,7 +2102,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     expect(three.op.report.outcomes.map((outcome) => outcome.detail)).toEqual(["tier=candidate:knowledge_cap", "tier=candidate:cap"]);
 
     // Tomorrow both counters start from zero again.
-    const tomorrow = bareFailureLines("p100", 10_000);
+    const tomorrow = bareFailureLines("p100", 10_000, "npm run e2e", "pm e2e");
     const four = applyRun(db, {
       descriptor: descriptorFromLines(tomorrow, { sessionId: "session-k4", turnKey: "p100" }),
       lines: tomorrow,
@@ -2374,7 +2375,7 @@ describe("A′ autonomy ladder: advise → soft_deny on a second session's reinf
     // bare-failure evidence.
     const claim = (pattern: string, summary: string) =>
       factFixture({ summary, trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern }, knowledge_kind: "failure_resolution", evidence_refs: ["e1"] });
-    const lines = bareFailureLines("p66", 6700);
+    const lines = bareFailureLines("p66", 6700, "npm run build", "pm build");
     const other = applyRun(db, {
       descriptor: descriptorFromLines(lines, { sessionId: "session-q", turnKey: "p66" }),
       lines,
@@ -2388,8 +2389,8 @@ describe("A′ autonomy ladder: advise → soft_deny on a second session's reinf
     expect(other.op.report.outcomes[0]?.detail ?? "").not.toContain("tier=candidate:cap");
     // Two activations today: the third distinct claim meets the cap — the escalation itself never counted.
     const third = applyRun(db, {
-      descriptor: descriptorFromLines(bareFailureLines("p67", 6800), { sessionId: "session-w", turnKey: "p67" }),
-      lines: bareFailureLines("p67", 6800),
+      descriptor: descriptorFromLines(bareFailureLines("p67", 6800, "yarn lint", "pm lint"), { sessionId: "session-w", turnKey: "p67" }),
+      lines: bareFailureLines("p67", 6800, "yarn lint", "pm lint"),
       output: outputFixture([claim("yarn lint", "Lint via pnpm lint; yarn lint is not configured for this project.")]),
       now: isoPlus(REPLAY_NOW, { hours: 3 }),
       config: capped,
@@ -2830,8 +2831,8 @@ describe("A′ remember-as-human: a create of a remember turn citing the remembe
     const lines = rememberLines(turnKey, seqBase);
     const facts = [
       factFixture({ type: "pitfall", summary: "Never run npm run lint here; the lint script exists for pnpm only.", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm run lint" }, knowledge_kind: "convention", evidence_refs: ["e1"], aliases: [] }),
-      // Cites only the tool line and shares no vocabulary with the first claim (no neighbour collapse).
-      factFixture({ type: "pitfall", summary: "Deploy only through the release workflow; manual pushes to production are forbidden.", details: "Production deploys go through CI.", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git push" }, knowledge_kind: "convention", evidence_refs: ["e2"], aliases: [] }),
+      // Cites only the tool line; its own signature over that line and distinct wording (no neighbour collapse).
+      factFixture({ type: "pitfall", summary: "Run pnpm lint from this checkout before deploying; the release workflow re-runs the linter.", details: "Deploys go through CI.", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "pnpm lint" }, knowledge_kind: "convention", evidence_refs: ["e2"], aliases: [] }),
     ];
     const result = applyRun(db, { descriptor: descriptorFromLines(lines, { sessionId: session, turnKey }), lines, output: outputFixture(facts), config });
     expect(result.op.report.created).toHaveLength(2);

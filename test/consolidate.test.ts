@@ -847,9 +847,9 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
     expect(memories.getById(replacement.id)?.status).toBe("active");
 
     const capped: HarnessConfig = { ...FULL, extraction: { ...FULL.extraction, max_auto_activations_per_day: 1 } };
-    const failureLines = (turnKey: string, seq: number): LedgerLine[] => [
+    const failureLines = (turnKey: string, seq: number, command = "npm run build"): LedgerLine[] => [
       promptLine("run the build", { seq, turn_key: turnKey }),
-      toolFailLine("npm run build", 'Exit code 1\nnpm ERR! Missing script: "build"', {
+      toolFailLine(command, 'Exit code 1\nnpm ERR! Missing script: "build"', {
         seq: seq + 1,
         turn_key: turnKey,
         program_token: "pm run build",
@@ -879,7 +879,7 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
     expect(first.op.report.activated).toHaveLength(1);
     expect(first.op.report.outcomes[0]).toMatchObject({ outcome: "activated", detail: "tier=active" });
     // The cap itself is real: the next extraction of the day meets it.
-    const second = failureLines("p2", 10);
+    const second = failureLines("p2", 10, "npm run lint");
     const next = applyRun(db, {
       descriptor: descriptorFromLines(second, { sessionId: "s-cap-2", turnKey: "p2" }),
       lines: second,

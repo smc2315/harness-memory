@@ -20,7 +20,7 @@ import {
   normalizeSignatureTool,
   primaryLiteralProgram,
 } from "../../activation/signature";
-import { toolGlobFamilies, toolGlobMatches } from "../../activation/tool-vocabulary";
+import { extractScopeRefs, toolGlobFamilies, toolGlobMatches } from "../../activation/tool-vocabulary";
 import type { EpisodeDescriptor, FailureSignatureEntry } from "../../core/episode-types";
 import {
   EXTRACTION_LIMITS,
@@ -42,6 +42,7 @@ import {
   type CanonicalToolFamily,
   type Horizon,
   type LifecycleTrigger,
+  type ShellDialect,
   type SideEffect,
   type SignaturePrecision,
   type TriggerSignature,
@@ -64,13 +65,15 @@ export interface ValidateExtractionInput {
   seqMap: ReadonlyMap<string, LedgerLine>;
   /**
    * Event id → line for EVERY line of the episode, those the prompt dropped for the character cap included
-   * (`eventIdMap(lines)`); used only by `signaturePrecision`, so a sibling `tool_ok` the render dropped still makes
-   * the signature a noun and the fresh and the raw-cache path label the same output alike. Defaults to `seqMap`.
+   * (`eventIdMap(lines)`); used only by `signaturePrecision` and V13's evidence set, so a sibling `tool_ok` the render
+   * dropped still makes the signature a noun and the fresh and the raw-cache path label the same output alike.
+   * Defaults to `seqMap`.
    */
   precisionLines?: ReadonlyMap<string, LedgerLine>;
   /**
    * Tool lines of the corrected episode when `descriptor.correction_for` is set — the prompt's non-citable context.
-   * `signaturePrecision` counts the distinct `tool_ok` calls the signature hits among them (rule 2).
+   * `signaturePrecision` counts the distinct `tool_ok` calls the signature hits among them (rule 2); V13 counts them
+   * as the mistaken lines of a union-mode fact (leg b).
    */
   contextLines?: readonly LedgerLine[] | null;
   existingMemoryIds: ReadonlySet<string>;
@@ -134,9 +137,9 @@ type ScopeMode =
 interface FactContext {
   descriptor: EpisodeDescriptor;
   seqMap: ReadonlyMap<string, LedgerLine>;
-  /** Every event id of the episode → line (dropped lines included); `signaturePrecision` only. */
+  /** Every event id of the episode → line (dropped lines included); `signaturePrecision` and V13 only. */
   precisionLines: ReadonlyMap<string, LedgerLine>;
-  /** The corrected turn's tool lines (correction_for episodes), else null; `signaturePrecision` only. */
+  /** The corrected turn's tool lines (correction_for episodes), else null; `signaturePrecision` and V13 only. */
   contextLines: readonly LedgerLine[] | null;
   existingMemoryIds: ReadonlySet<string>;
   scanner: Scanner;
@@ -284,6 +287,21 @@ function signatureReachesHook(signature: TriggerSignature): boolean {
   return toolGlobFamilies(signature.tool).some((family) => (PRE_TOOL_HOOKED_FAMILIES as readonly string[]).includes(family));
 }
 
+/**
+ * V11 — before_tool must be reachable: with a signature its tool glob must resolve to a hooked family, without one
+ * only a scope-only policy / pitfall reaches the hook. An unreachable `before_tool` moves to `before_model` with the
+ * relabel `tool_not_hooked`. Judged on the extractor's declared triggers; V13 runs it again for the signature-less
+ * fact after dropping an unsupported signature.
+ */
+function applyReachability(fact: ExtractionFact, signature: TriggerSignature | null, relabels: string[]): LifecycleTrigger[] {
+  const triggers: LifecycleTrigger[] = [...fact.lifecycle_triggers];
+  if (!triggers.includes("before_tool")) return triggers;
+  const reachable = signature !== null ? signatureReachesHook(signature) : fact.type === "policy" || fact.type === "pitfall";
+  if (reachable) return triggers;
+  relabels.push("tool_not_hooked");
+  return [...new Set(triggers.map((trigger) => (trigger === "before_tool" ? ("before_model" as LifecycleTrigger) : trigger)))];
+}
+
 function commandSignatureNamesPath(compiled: CompiledSignature): boolean {
   if (compiled.target !== "command") return true;
   if (compiled.pattern_kind === "cmd") return commandPatternHasPath(compiled.tokens ?? []);
@@ -423,6 +441,76 @@ export function signaturePrecision(
   return "mistake_exact";
 }
 
+/** A tool line as V13 sees it: the ledger's `ToolOkLine` / `ToolFailLine` are assignable; the signature audit rebuilds it from provenance excerpts. */
+export interface EvidenceToolLine {
+  kind: "tool_ok" | "tool_fail";
+  tool: string;
+  input_digest: string;
+  scope_refs: readonly string[];
+  shell_dialect: ShellDialect | null;
+}
+
+export interface SignatureEvidenceOptions extends SignaturePrecisionOptions {
+  /** `descriptor.flags.correction === 1 || descriptor.flags.remember === 1`: the cited prompt text is evidence too (leg d). */
+  promptFlagged?: boolean;
+}
+
+/** The fact's evidence set for V13 (design §1.2 (a)–(d)). */
+export interface SignatureEvidence {
+  /** (a) every tool_fail line the tool glob covers; (b) in union mode every tool line of the corrected turn (subagent lines excepted, as rule 2 skips them); (c) outside union mode every cited tool_ok that resolved nothing. */
+  toolLines: EvidenceToolLine[];
+  /** Text of the first cited prompt line, else null. */
+  promptText: string | null;
+  /** The episode carries the correction or the remember flag; only then does `promptText` count. */
+  promptFlagged: boolean;
+}
+
+/**
+ * V13 evidence (0.6.0-rc.4 §1.2). `lines` is every event id of the episode (dropped lines included, as for precision);
+ * `options.union` / `options.contextLines` are the correction_for layout, `options.promptFlagged` the descriptor's flags.
+ */
+export function collectSignatureEvidence(
+  compiled: CompiledSignature,
+  evidenceRefs: readonly string[],
+  lines: ReadonlyMap<string, LedgerLine>,
+  options: SignatureEvidenceOptions = {}
+): SignatureEvidence {
+  const covers = (line: EvidenceToolLine): boolean => toolGlobMatches(compiled.tool, line.tool);
+  const toolLines: EvidenceToolLine[] = [];
+  for (const line of lines.values()) {
+    if (line.kind === "tool_fail" && covers(line)) toolLines.push(line);
+  }
+  if (options.union === true) {
+    for (const line of options.contextLines ?? []) {
+      if ((line.kind === "tool_ok" || line.kind === "tool_fail") && !fromSubagent(line) && covers(line)) toolLines.push(line);
+    }
+  }
+  let promptText: string | null = null;
+  for (const ref of evidenceRefs) {
+    const line = lines.get(ref);
+    if (line === undefined) continue;
+    if (line.kind === "prompt" && promptText === null) promptText = line.text;
+    if (options.union !== true && line.kind === "tool_ok" && line.resolution_of === null && covers(line)) toolLines.push(line);
+  }
+  return { toolLines, promptText, promptFlagged: options.promptFlagged === true };
+}
+
+/**
+ * Does the signature match an element of its evidence set the way the hooks would? Tool lines: `input_digest` for
+ * command / any / url targets, each scope ref for path targets (`matchSignature`, the hook matcher). The prompt leg
+ * (a flagged episode required) uses the V4 citation rule — `patternCited` for non-path targets, `extractScopeRefs` for paths.
+ */
+export function signatureSupported(compiled: CompiledSignature, evidence: SignatureEvidence): boolean {
+  const hits = (line: EvidenceToolLine): boolean =>
+    compiled.target === "path"
+      ? line.scope_refs.some((ref) => ref.length > 0 && matchSignature(compiled, ref, line.shell_dialect))
+      : line.input_digest.length > 0 && matchSignature(compiled, line.input_digest, line.shell_dialect);
+  if (evidence.toolLines.some(hits)) return true;
+  if (evidence.promptText === null || !evidence.promptFlagged) return false;
+  if (compiled.target === "path") return extractScopeRefs(evidence.promptText).some((ref) => matchSignature(compiled, ref, null));
+  return patternCited({ tool: compiled.tool, target: compiled.target, pattern_kind: compiled.pattern_kind, pattern: compiled.pattern }, evidence.promptText);
+}
+
 function validateFact(original: ExtractionFact, ordinal: number, ctx: FactContext): FactResult {
   const relabels: string[] = [];
   let fact: ExtractionFact = {
@@ -519,14 +607,7 @@ function validateFact(original: ExtractionFact, ordinal: number, ctx: FactContex
   }
 
   // V11 — before_tool must be reachable: hooked tool family, or a scope-only policy / pitfall.
-  let triggers: LifecycleTrigger[] = [...fact.lifecycle_triggers];
-  if (triggers.includes("before_tool")) {
-    const reachable = signature !== null ? signatureReachesHook(signature) : fact.type === "policy" || fact.type === "pitfall";
-    if (!reachable) {
-      triggers = [...new Set(triggers.map((trigger) => (trigger === "before_tool" ? ("before_model" as LifecycleTrigger) : trigger)))];
-      relabels.push("tool_not_hooked");
-    }
-  }
+  let triggers = applyReachability(fact, signature, relabels);
 
   // V12 — a signature must not fire on the command that resolved the cited failure: "X fails, use Y" written as a
   // pattern that also matches Y (`pm test` covers `pnpm test`) would block the fix the user asked for. The same literal
@@ -543,6 +624,33 @@ function validateFact(original: ExtractionFact, ordinal: number, ctx: FactContex
     const evidence = citedFailureEvidence(fact.evidence_refs, ctx.seqMap, ctx.descriptor.failure_signatures);
     if (evidence.cited.length > 0 && evidence.cited.length === evidence.transient.length) {
       return reject("transient_retry", `every cited failure line (${evidence.transient.join(", ")}) is a transient retry: the unchanged command succeeded with nothing between`);
+    }
+  }
+
+  // V13 (0.6.0-rc.4 §1.2) — the signature must match an element of the fact's evidence set: (a) every tool_fail line of
+  // the episode its tool glob covers (dropped lines included), (b) in union mode every tool line of the corrected turn
+  // (subagent lines excepted, as precision rule 2 skips them), (c) outside union mode every cited tool_ok that resolved
+  // nothing (the silent mistake), (d) under the correction or the remember flag the cited prompt text, judged by the V4
+  // citation rule. A remember create is the user's own rule (the V3 precedent) and an import bullet already passed V4's
+  // quotation check, so both are exempt. Failure follows V10: relabel; a fact the extractor meant for before_tool only
+  // is rejected; otherwise the signature is dropped and V11 and the scope check run again for the signature-less fact.
+  if (compiled !== null && (fact.action === "create" || fact.action === "propose_supersede") && !rememberCreate && ctx.mode.kind !== "import") {
+    const evidence = collectSignatureEvidence(compiled, fact.evidence_refs, ctx.precisionLines, {
+      union: ctx.mode.kind === "union",
+      contextLines: ctx.contextLines,
+      promptFlagged: ctx.descriptor.flags.correction === 1 || ctx.descriptor.flags.remember === 1,
+    });
+    if (!signatureSupported(compiled, evidence)) {
+      const detail = `${compiled.pattern_kind} pattern ${compiled.pattern} matches none of the fact's mistaken lines`;
+      relabels.push("signature_unsupported");
+      if (isBeforeToolOnly(fact.lifecycle_triggers)) return reject("signature_unsupported", detail);
+      signature = null;
+      compiled = null;
+      const hooked = relabels.indexOf("tool_not_hooked");
+      if (hooked !== -1) relabels.splice(hooked, 1);
+      triggers = applyReachability(fact, null, relabels);
+      scope = checkScope(fact.scope_glob, fact.type, rememberCreate, ctx.mode);
+      if (!scope.ok) return reject(scope.rejection, scope.detail);
     }
   }
 
