@@ -11,14 +11,18 @@ import type { CommandContext } from "../context";
 import type { OptionSpecs } from "../lib/args";
 import { countQueueFiles, readDbFacts, readSnapshotFacts, readWorkerLogFacts, probeGuidance, type SnapshotState } from "../lib/diagnostics";
 import { readHookLogTail, summarizeHookLog } from "../lib/hooks-log";
+import { readManifest } from "../lib/manifest";
 import { formatRelative } from "../lib/output";
 import { createCliStore } from "../lib/store";
+import { versionDrift } from "../lib/version";
 
 export const statusOptions: OptionSpecs = {};
 
 export interface StatusReport {
   root: string;
   installed: boolean;
+  /** The running package, the install manifest's `version` and `meta.installed_version` (null when absent or unreadable). */
+  version: { running: string; manifest: string | null; installed: string | null };
   user_version: number | null;
   migration_needed: boolean;
   db_generation: number | null;
@@ -60,6 +64,7 @@ export function buildStatusLine(report: StatusReport): string {
   if (report.recall !== null && report.recall.enabled && report.recall.episodes > 0) parts.push(`recall ${String(report.recall.episodes)} episodes`);
   parts.push(`p95 ${report.hooks.p95_ms === null ? (report.hooks.p95_all_ms === null ? "-" : `${String(Math.round(report.hooks.p95_all_ms))}ms (no pre-tool calls yet)`) : `${String(Math.round(report.hooks.p95_ms))}ms`}`);
   if (counts !== null && counts.unreachable > 0) parts.push(`unreachable ${String(counts.unreachable)}`);
+  if (versionDrift(report.version.installed ?? report.version.manifest, report.version.running) === "older") parts.push("upgrade: run hm install");
   return parts.join(" | ");
 }
 
@@ -71,6 +76,7 @@ export async function collectStatus(ctx: CommandContext): Promise<StatusReport> 
   const snapshot = readSnapshotFacts(ctx.paths, nowMs);
   const hookLog = summarizeHookLog(readHookLogTail(ctx.paths.hooksLog));
   const worker = readWorkerLogFacts(ctx.paths);
+  const manifest = readManifest(ctx.paths.manifest);
 
   let problem: string | null = null;
   if (!db.exists) problem = `not installed: no database at ${ctx.paths.db} — run \`hm install --host claude\``;
@@ -81,6 +87,7 @@ export async function collectStatus(ctx: CommandContext): Promise<StatusReport> 
   const report: StatusReport = {
     root: ctx.paths.root,
     installed: db.exists,
+    version: { running: ctx.version, manifest: manifest?.version ?? null, installed: db.installedVersion },
     user_version: db.userVersion,
     migration_needed: db.migrationNeeded,
     db_generation: db.generation,

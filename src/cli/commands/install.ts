@@ -19,7 +19,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { DEFAULT_CONFIG, loadConfig, mergeConfig, type HarnessConfig } from "../../core/config";
 import { EXIT_CODES } from "../../core/errors";
-import { stateDirectories, type HarnessPaths } from "../../core/paths";
+import { stateDirectories, TARGET_USER_VERSION, type HarnessPaths } from "../../core/paths";
 import type { AutonomyLevel, MemoryType, ProbeResult } from "../../core/vocabulary";
 import { META_KEYS, MetaRepository } from "../../db/repositories/meta";
 import type { Store } from "../../db/store";
@@ -48,9 +48,11 @@ import {
   detectClaudeVersion,
   findGitBash,
   HOOK_REGISTRATIONS,
+  listHarnessHooks,
   mergeHarnessHooks,
   readSettingsFile,
   writeSettingsFile,
+  type HarnessHookEntry,
   type HookCommandSpec,
   type HookForm,
   type HookShell,
@@ -216,6 +218,51 @@ export function autoActivateTypesMigration(configFile: string, autoMemory: Insta
   const extraction = readConfigRecord(configFile)?.extraction;
   if (typeof extraction === "object" && extraction !== null && !Array.isArray(extraction) && "auto_activate_types" in extraction) return null;
   return [...AUTO_MEMORY_ACTIVATE_TYPES];
+}
+
+/** `settings` entries that match the manifest exactly (same node and hook script) per registered event. */
+export function compareRegistration(manifest: InstallManifest, entries: readonly HarnessHookEntry[]): { missing: string[]; mismatched: string[]; duplicates: string[] } {
+  const missing: string[] = [];
+  const mismatched: string[] = [];
+  const duplicates: string[] = [];
+  for (const event of manifest.events) {
+    const matches = entries.filter((entry) => entry.claudeEvent === event);
+    if (matches.length === 0) {
+      missing.push(event);
+      continue;
+    }
+    if (matches.length > 1) duplicates.push(event);
+    const exact = matches.some((entry) => entry.script === manifest.hook_script && entry.node === manifest.node);
+    if (!exact) mismatched.push(event);
+  }
+  return { missing, mismatched, duplicates };
+}
+
+/**
+ * What a re-run of `hm install` would change in this project, one line each — the detail of `hm doctor`'s `install.version`
+ * warning (design §6.1): the rc.1 → rc.2 `autonomy_level` flip, the §4.2 allow-list default, a pending schema migration,
+ * hook registrations that differ from the manifest. Computed from the same functions install uses; read-only.
+ */
+export function pendingInstallChanges(
+  ctx: Pick<CommandContext, "paths" | "env" | "platform">,
+  manifest: InstallManifest | null,
+  db: { migrationNeeded: boolean; userVersion: number | null }
+): string[] {
+  const lines: string[] = [];
+  if (autonomyLevelMigration(ctx.paths.config, manifest) === "standard") lines.push("autonomy_level standard → full");
+  const allowList = autoActivateTypesMigration(ctx.paths.config, detectAutoMemory(ctx));
+  if (allowList !== null) lines.push(`extraction.auto_activate_types → ${JSON.stringify(allowList)} (auto-memory detected)`);
+  if (db.migrationNeeded) lines.push(`schema v${String(db.userVersion ?? "?")} → v${String(TARGET_USER_VERSION)}`);
+  if (manifest !== null) {
+    try {
+      const diff = compareRegistration(manifest, listHarnessHooks(readSettingsFile(manifest.settings_file).settings));
+      const differing = new Set([...diff.missing, ...diff.mismatched, ...diff.duplicates]).size;
+      if (differing > 0) lines.push(`hook registration differs (${String(differing)} events)`);
+    } catch {
+      // an unparsable settings file is `install.settings`'s finding, not this list's
+    }
+  }
+  return lines;
 }
 
 /**
