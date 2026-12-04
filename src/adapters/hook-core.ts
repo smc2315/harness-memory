@@ -41,6 +41,7 @@ import {
   type ToolOkLine,
 } from "../core/ledger-types";
 import { ledgerFile, notifyFile, sessionKey as computeSessionKey, stateFile, TARGET_USER_VERSION, type HarnessPaths } from "../core/paths";
+import { detectPermissionGrant } from "../core/signals";
 import type { CloseReason, Delivery, Enforcement, HookDecision, HookEvent, Host } from "../core/vocabulary";
 import { buildEpisodeDescriptor, isEligibleForExtraction } from "../dream/episode";
 import {
@@ -538,6 +539,7 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
   const prevTurnLines = tail.lines.filter((line) => line.offset >= prevStart && line.offset < offset);
   const correction = detectCorrection({ prevTurnLines, text });
   const remember: 0 | 1 = detectRemember(text) ? 1 : 0;
+  const grant: 0 | 1 = detectPermissionGrant(text) ? 1 : 0;
 
   // (3) prompt line.
   const turnKey = input.prompt_id !== null && input.prompt_id !== state?.turn_key ? input.prompt_id : `p:${ctx.sessionKey}:${offset}`;
@@ -547,6 +549,7 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
     text,
     correction,
     remember,
+    grant,
     ...(input.prompt_id !== null ? { prompt_id: input.prompt_id } : {}),
   };
   appendLedgerLine(ctx.ledger, promptLine);
@@ -566,6 +569,7 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
   result.detail.turn_key = turnKey;
   result.detail.correction = correction;
   result.detail.remember = remember;
+  result.detail.grant = grant;
 
   // before_model injection.
   const loaded = loadSnapshot(runtime, ctx.nowMs);

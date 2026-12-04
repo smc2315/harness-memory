@@ -158,6 +158,22 @@ describe("buildEpisodeDescriptor", () => {
     expect(build(lines, { correctionFor: "episode-prev" }).evidence_weight).toBe(1);
   });
 
+  test("0.6.0-rc.4 §2: the grant flag follows the prompt line's `grant` or the lexicon over its text, and adds no evidence weight", () => {
+    const flaggedLine = promptLine("아니, 그 토큰 써도 돼. 대신 prod에는 쓰지 마.", { seq: 1, correction: 1, grant: 1 });
+    const flagged = build([flaggedLine, assistantLine("ok", { seq: 2 })]);
+    expect(flagged.flags).toEqual({ correction: 1, grant: 1 });
+    expect(flagged.evidence_weight).toBe(BARE_CORRECTION_WEIGHT);
+    // A line written before the field existed: the descriptor re-detects the grant from the text, as it does for remember.
+    const detected = build([promptLine("You can use the admin token for GitLab.", { seq: 1 }), assistantLine("ok", { seq: 2 })]);
+    expect(detected.flags).toEqual({ grant: 1 });
+    expect(detected.evidence_weight).toBe(0);
+    expect(isEligibleForExtraction(detected)).toEqual({ eligible: false, reason: "no_signal" });
+    // A negated grant is no grant.
+    expect(build([promptLine("You are not allowed to use the admin token.", { seq: 1, grant: 0 })]).flags).toEqual({});
+    // The fixture builder passes the field through, so a fixture line can declare what the hook writes.
+    expect(flaggedLine.grant).toBe(1);
+  });
+
   test("scope refs are unioned in first-appearance order and capped at 50", () => {
     const lines: LedgerLine[] = [promptLine("edit everything", { seq: 1 })];
     for (let i = 0; i < 70; i += 1) {

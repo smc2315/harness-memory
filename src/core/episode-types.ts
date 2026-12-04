@@ -28,6 +28,8 @@ export const EVIDENCE_WEIGHT_CAP = 10;
 export interface EpisodeFlags {
   correction?: 1;
   remember?: 1;
+  /** 0.6.0-rc.4 §2: the prompt granted a permission ("써도 돼", "you can use …"); optional so stored queue files stay valid. */
+  grant?: 1;
   decision?: 1;
   failure?: 1;
   resolution?: 1;

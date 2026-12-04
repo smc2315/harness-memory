@@ -324,6 +324,25 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
     expect(fixture.queueFiles()).toHaveLength(1);
   });
 
+  test("0.6.0-rc.4 §2: a grant prompt is recorded with grant=1 and closes into an episode flagged grant; a plain prompt carries grant=0", async () => {
+    await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "아니, 그 토큰 써도 돼. 대신 prod에는 쓰지 마.", prompt_id: "p-g1" }));
+    const stop = await run(claudeStdin(fixture, "Stop", { last_assistant_message: "Using the token outside prod.", prompt_id: "p-g1" }));
+    expect(stop.status).toBe("ok");
+    const descriptor = (fixture.readQueue() as EpisodeDescriptor[]).find((entry) => entry.id === stop.episodeId)!;
+    expect(descriptor.flags).toEqual({ correction: 1, grant: 1 });
+    // The grant adds no weight: the bare correction cue (`대신`) alone makes the turn extractable at 1.
+    expect(descriptor.evidence_weight).toBe(1);
+    expect(stop.spawned).toEqual(["extract"]);
+
+    const plain = await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "run the tests", prompt_id: "p-g2" }));
+    expect(plain.detail.grant).toBe(0);
+    const promptLines = fixture.readLedger().filter((line): line is PromptLine => line.kind === "prompt");
+    expect(promptLines.map((line) => [line.turn_key, line.correction, line.remember, line.grant])).toEqual([
+      ["p-g1", 1, 0, 1],
+      ["p-g2", 0, 0, 0],
+    ]);
+  });
+
   test("a prompt after a failed tool closes the previous turn as interrupted and flags correction", async () => {
     await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "run the integration tests", prompt_id: "p-3" }));
     await run(bashStdin(fixture, "npm run build"));

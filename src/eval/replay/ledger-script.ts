@@ -180,7 +180,8 @@ export function scriptTurn(lines: readonly LedgerLine[], options: ScriptTurnOpti
 export function projectLine(line: LedgerLine): Record<string, unknown> {
   switch (line.kind) {
     case "prompt":
-      return { kind: line.kind, text: line.text, correction: line.correction, remember: line.remember };
+      // `grant` (0.6.0-rc.4) is compared only when the fixture line declares it, like `signature_keys` below.
+      return { kind: line.kind, text: line.text, correction: line.correction, remember: line.remember, ...(line.grant !== undefined ? { grant: line.grant } : {}) };
     case "tool_ok":
       return {
         kind: line.kind,

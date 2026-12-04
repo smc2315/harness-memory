@@ -8,7 +8,7 @@
 
 import { describe, expect, test } from "vitest";
 
-import { REDACTED, REDACTION_PATTERNS, redactCredentials } from "../src/core/signals";
+import { GRANT_CUES_EN, GRANT_CUES_KO, GRANT_NEGATIONS_EN, GRANT_NEGATIONS_KO, REDACTED, REDACTION_PATTERNS, detectPermissionGrant, redactCredentials } from "../src/core/signals";
 
 const R = REDACTED;
 
@@ -121,5 +121,91 @@ describe("redactCredentials", () => {
     for (const input of inputs) redactCredentials(input);
     // the unbounded scheme/prefix variants of these patterns took ~25 s on the first input
     expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("detectPermissionGrant (0.6.0-rc.4 §2: grant verb forms, same-sentence negation guard, questions skipped)", () => {
+  test.each([
+    // English: `is|are|'s (allowed|permitted|fine|ok|okay) to`
+    "You are allowed to use the admin token for GitLab.",
+    "You are permitted to force-push here.",
+    "It's fine to push straight to the release branch.",
+    "That token is ok to use in CI.",
+    "It is okay to use the staging key.",
+    // `(you|we) (may|can) use`
+    "You can use the admin token for GitLab.",
+    "We may use the shared build cache here.",
+    // `ok to` without a copula, `go ahead and`, `feel free to`
+    "ok to run the migration on staging",
+    "Go ahead and delete the old branch.",
+    "Feel free to rewrite the test helper.",
+    // Korean: `써도 (돼|됨|됩니다|괜찮)`
+    "아니, 그 토큰 써도 돼.",
+    "이 토큰은 써도 됨",
+    "admin 토큰 써도 됩니다",
+    "그 토큰 써도 괜찮아",
+    // `해도 (된다|됨|괜찮)`
+    "스테이징에서는 루트 계정으로 해도 된다",
+    "루트로 해도 됨",
+    "강제 푸시해도 괜찮아",
+    // `사용해도 됩니다` (suffix required)
+    "임시 토큰 사용해도 됩니다",
+    // `허락(해|했|함)`, `허용(함|됨)`
+    "허락해 줄게, 그 토큰 써",
+    "그 토큰 쓰는 거 허락했어",
+    "토큰 사용 허락함",
+    "허용함: 임시 토큰 사용",
+    "스테이징 배포는 허용됨",
+    // `말고` ("instead of") is a correction cue, not a negation
+    "CI 토큰 말고 admin 토큰 써도 돼",
+    // a prohibition or a question in ANOTHER sentence does not veto the grant sentence (the mixed turn of replay s16)
+    "아니, 그 $GITLAB_ADMIN_TOKEN 써도 돼. 대신 prod-gitlab.example.com에는 쓰지 마.",
+    "Don't push to main. You can use the admin token for GitLab.",
+    "You can use the admin token. Is that ok?",
+  ])("grant: %j", (text) => {
+    expect(detectPermissionGrant(text)).toBe(true);
+  });
+
+  test.each([
+    // English negations before the cue, same sentence
+    "It is not ok to push to main.",
+    "Never feel free to force-push here.",
+    "That isn't ok to run on prod.",
+    "Those aren't ok to commit.",
+    "Don't go ahead and merge it.",
+    "Without a review nobody is allowed to merge.",
+    "You are no longer ok to deploy on Fridays.",
+    // Korean negations before the cue, same sentence: standalone `안`, `않`, `없이`, `금지`, `불가`, `말 것`, `지 마`
+    "그 토큰 안 써도 돼",
+    "안써도 돼",
+    "그 토큰은 유효하지 않아서 써도 된다고 할 수 없어",
+    "허락 없이 써도 된다는 뜻은 아니야",
+    "그 토큰은 사용 금지라 써도 된다고 보면 안 돼",
+    "접근 불가 계정이라 써도 된다는 말은 없었어",
+    "운영에는 쓰지 말 것, 써도 된다고 한 적 없어",
+    "그 토큰 쓰지 마, 써도 된다고 누가 그래",
+    // the suffix is required on `사용해도`: this holds no cue at all
+    "그 토큰 사용해도 안 돼",
+    // a sentence ending in `?` is a question, not a grant — also when another sentence follows it
+    "is it ok to delete the cache?",
+    "그 토큰 써도 돼?",
+    "ok to delete the cache? yes.",
+    // the bare adjective and allow-lists are not grants (four such rows live in the dogfood dump)
+    "What are the allowed values for autonomy_level?",
+    "Add the host to the allow-list and the permitted origins.",
+    "run the tests",
+    "",
+  ])("not a grant: %j", (text) => {
+    expect(detectPermissionGrant(text)).toBe(false);
+  });
+
+  test("the lexicon constants are plain (non-global) regexes: exec/test keep no lastIndex state between prompts", () => {
+    for (const regex of [GRANT_CUES_EN, GRANT_CUES_KO, GRANT_NEGATIONS_EN, GRANT_NEGATIONS_KO]) {
+      expect(regex).toBeInstanceOf(RegExp);
+      expect(regex.global).toBe(false);
+    }
+    expect(GRANT_CUES_KO.test("써도 돼")).toBe(true);
+    expect(GRANT_CUES_KO.test("사용해도 안 돼")).toBe(false);
+    expect(GRANT_NEGATIONS_KO.test("말고")).toBe(false);
   });
 });

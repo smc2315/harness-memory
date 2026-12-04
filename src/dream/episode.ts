@@ -14,7 +14,7 @@ import {
 } from "../core/episode-types";
 import { episodeId } from "../core/ids";
 import { LEDGER_LIMITS, type AssistantLine, type FiredLine, type LedgerLine, type PromptLine, type ToolFailLine, type ToolOkLine } from "../core/ledger-types";
-import { detectCorrection as detectCorrectionText, detectDecisionMarker, detectRemember } from "../core/signals";
+import { detectCorrection as detectCorrectionText, detectDecisionMarker, detectPermissionGrant, detectRemember } from "../core/signals";
 import type { CanonicalTool, CloseReason, FiredOutcome, Host } from "../core/vocabulary";
 import { failureKeyOf } from "./ledger";
 
@@ -191,6 +191,8 @@ export function buildEpisodeDescriptor(input: BuildEpisodeInput): EpisodeDescrip
     flags.correction = 1;
   }
   if (promptLine?.remember === 1 || (promptLine !== undefined && detectRemember(promptLine.text))) flags.remember = 1;
+  // 0.6.0-rc.4 §2: the prompt hook's flag, or the lexicon over a line written before the field existed (as for remember).
+  if (promptLine?.grant === 1 || (promptLine !== undefined && detectPermissionGrant(promptLine.text))) flags.grant = 1;
   if (lastAssistant !== null && detectDecisionMarker(lastAssistant)) flags.decision = 1;
   if (failures.length > 0) flags.failure = 1;
   if (failures.some((entry) => entry.resolved_seq !== null)) flags.resolution = 1;

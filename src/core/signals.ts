@@ -36,6 +36,36 @@ export function detectDecisionMarker(text: string): boolean {
   return DECISION_MARKER_PATTERN.test(text);
 }
 
+/**
+ * Permission grants (0.6.0-rc.4 §2): grant VERB FORMS with a same-sentence negation guard. The bare adjective
+ * `allowed` ("the allowed values", allow-lists) is not a cue; `말고` ("instead of") is a correction cue, not a
+ * negation; a sentence that ends in `?` is a question. A negation blocks only the cue that follows it in the
+ * same sentence, so "Don't push to main. You can use the admin token." is a grant.
+ */
+export const GRANT_CUES_EN =
+  /\b(?:is|are|'s)\s+(?:allowed|permitted|fine|ok|okay)\s+to\b|\b(?:you|we)\s+(?:may|can)\s+use\b|\bok(?:ay)?\s+to\b|\bgo\s+ahead\s+and\b|\bfeel\s+free\s+to\b/i;
+/** The suffix is required on every `-도` form: `사용해도 안 돼` is no cue. */
+export const GRANT_CUES_KO =
+  /써도\s?(?:돼|됨|된다|됩니다|괜찮)|해도\s?(?:돼|됨|된다|됩니다|괜찮)|사용해도\s?(?:돼|됨|된다|됩니다|괜찮)|허락(?:해|했|함|됨)|허용(?:해|했|함|됨)/;
+export const GRANT_NEGATIONS_EN = /\b(?:not|never|isn'?t|aren'?t|don'?t|without|no longer)\b/i;
+/** `안` counts only as a standalone word (`안 써도`, `안써도` at the start): `보안`, `안에` are not negations. */
+export const GRANT_NEGATIONS_KO = /않|(?:^|\s)안(?:\s|$)|없이|금지|불가|말\s?것|지\s?마/;
+/** Splits AFTER each terminator so a sentence keeps its `?` for the question guard. */
+const GRANT_SENTENCE_SPLIT = /(?<=[.!?\n])/;
+
+export function detectPermissionGrant(text: string): boolean {
+  for (const sentence of text.split(GRANT_SENTENCE_SPLIT)) {
+    if (sentence.trimEnd().endsWith("?")) continue;
+    for (const cues of [GRANT_CUES_EN, GRANT_CUES_KO]) {
+      const match = cues.exec(sentence);
+      if (match === null) continue;
+      const before = sentence.slice(0, match.index);
+      if (!GRANT_NEGATIONS_EN.test(before) && !GRANT_NEGATIONS_KO.test(before)) return true;
+    }
+  }
+  return false;
+}
+
 interface RedactionPattern {
   readonly name: string;
   readonly regex: RegExp;
