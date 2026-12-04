@@ -27,6 +27,9 @@ describe("config: 0.6.0-rc.4 keys", () => {
     expect(merged.ttl).toEqual(DEFAULT_TTL);
     // Every key has a pick line: an empty override reproduces the defaults key for key.
     expect(mergeConfig(DEFAULT_CONFIG, {})).toEqual(DEFAULT_CONFIG);
+    // mergeTtl returns a fresh object: a caller mutating config.ttl cannot reach the process-wide defaults the promotion layer reads (DEFAULT_TTL.*)
+    expect(mergeConfig(DEFAULT_CONFIG, {}).ttl).not.toBe(DEFAULT_TTL);
+    expect(mergeConfig(DEFAULT_CONFIG, {}).ttl).not.toBe(DEFAULT_CONFIG.ttl);
   });
 
   test("pickEnumList via extraction.auto_activate_types: unknown names dropped, de-duplicated in the given order, all-unknown → default, empty → empty, non-array → default", () => {
