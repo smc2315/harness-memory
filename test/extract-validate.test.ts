@@ -410,7 +410,7 @@ describe("validator table (§5.6)", () => {
     expect(run([pair({ evidence_refs: ["e3201", "e3202", "e3203"] })], transient, transientSeqMap).outcomes[0]).toMatchObject({ rejection: "transient_retry" });
     // no failure evidence cited (the prompt and the package.json read): a correction fact is left alone, but a failure_resolution fact
     // can only be about the episode's failures, and every one of them is transient → rejected (final review BIRTH-2).
-    const uncited = { evidence_refs: ["e3201", "e3204"], trigger_signature: null, lifecycle_triggers: ["before_model"] as const, type: "policy" as const, scope_glob: "package.json" };
+    const uncited: Partial<ExtractionFact> = { evidence_refs: ["e3201", "e3204"], trigger_signature: null, lifecycle_triggers: ["before_model"], type: "policy", scope_glob: "package.json" };
     expect(run([pair({ ...uncited, knowledge_kind: "correction" })], transient, transientSeqMap).accepted).toHaveLength(1);
     expect(run([pair({ ...uncited })], transient, transientSeqMap).outcomes[0]).toMatchObject({
       rejection: "transient_retry",
