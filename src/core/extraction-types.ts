@@ -128,7 +128,7 @@ export const EXTRACTION_SCHEMA: Readonly<Record<string, unknown>> = {
 
 export const EXTRACTION_SCHEMA_JSON = JSON.stringify(EXTRACTION_SCHEMA);
 
-/** Per-fact rejection codes (V1–V12 of §5.6; V12 added in the verification round). */
+/** Per-fact rejection codes (V1–V12 of §5.6; V12 added in the verification round; V14 0.6.0-rc.4 §4.1). */
 export const REJECTION_CODES = [
   "schema", // V1
   "evidence_ref", // V2
@@ -143,6 +143,7 @@ export const REJECTION_CODES = [
   "duplicate_in_batch", // V9
   "trigger_unreachable", // V10 (signature dropped and nothing left for before_tool)
   "signature_matches_resolution", // V12 (the signature would fire on the command that fixed the cited failure)
+  "transient_retry", // V14 (0.6.0-rc.4 §4.1: every cited failure line is the unchanged command succeeding on retry)
   "low_confidence",
   "skipped_recent_reject",
 ] as const;

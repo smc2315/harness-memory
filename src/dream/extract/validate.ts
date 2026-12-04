@@ -21,7 +21,7 @@ import {
   primaryLiteralProgram,
 } from "../../activation/signature";
 import { toolGlobFamilies, toolGlobMatches } from "../../activation/tool-vocabulary";
-import type { EpisodeDescriptor } from "../../core/episode-types";
+import type { EpisodeDescriptor, FailureSignatureEntry } from "../../core/episode-types";
 import {
   EXTRACTION_LIMITS,
   SUSPECT_THRESHOLDS,
@@ -295,6 +295,36 @@ function normalizeRelevantTools(tools: readonly string[]): CanonicalToolFamily[]
 }
 
 /**
+ * V14 (0.6.0-rc.4 §4.1): the fact's cited failure evidence — cited `tool_fail` lines, and cited `tool_ok` lines that
+ * are the recorded resolving line of a transient entry of the descriptor (`FailureSignatureEntry.transient`, matched
+ * by `sig` AND `seq === resolved_seq`) — and the subset of it that is transient (a `tool_fail` whose entry is
+ * transient, matched by `failed_seq`; every `tool_ok` of the set is transient by construction). The `seq` clause
+ * deliberately tightens §4.1's "whose resolution_of names a transient entry" to the one line the descriptor
+ * recorded: a `tool_ok` that resolved a non-transient entry, or one whose entry lies outside this segment (a
+ * cross-turn pair), is not failure evidence for V14.
+ */
+function citedFailureEvidence(refs: readonly string[], seqMap: ReadonlyMap<string, LedgerLine>, entries: readonly FailureSignatureEntry[]): { cited: string[]; transient: string[] } {
+  const cited: string[] = [];
+  const transient: string[] = [];
+  for (const ref of refs) {
+    const line = seqMap.get(ref);
+    if (line === undefined) continue;
+    if (line.kind === "tool_fail") {
+      cited.push(ref);
+      if (entries.some((entry) => entry.transient === true && entry.failed_seq === line.seq)) transient.push(ref);
+    } else if (
+      line.kind === "tool_ok" &&
+      line.resolution_of !== null &&
+      entries.some((entry) => entry.transient === true && entry.sig === line.resolution_of && entry.resolved_seq === line.seq)
+    ) {
+      cited.push(ref);
+      transient.push(ref);
+    }
+  }
+  return { cited, transient };
+}
+
+/**
  * V12: among the cited lines, a `tool_ok` that resolved a failure of a *different program* and whose command the
  * signature also matches (`npm test` failed, `pnpm test` fixed it, pattern `pm test`). A fix that keeps the program
  * (flags, environment, a `cd`) is not a conflict, and when the failing line lies outside this episode nothing can be
@@ -504,6 +534,16 @@ function validateFact(original: ExtractionFact, ordinal: number, ctx: FactContex
   if (compiled !== null && (fact.action === "create" || fact.action === "propose_supersede")) {
     const conflict = resolutionConflict(compiled, fact.evidence_refs, ctx.seqMap);
     if (conflict !== null) return reject("signature_matches_resolution", conflict);
+  }
+
+  // V14 (0.6.0-rc.4 §4.1) — a transient retry teaches nothing: a create / propose_supersede of kind failure_resolution
+  // (or type pitfall) whose cited failure evidence is non-empty and entirely transient is rejected. The episode reached
+  // the extractor for its other signals; facts about those cite other lines. Runs after V12 and before V13 (§1.2).
+  if ((fact.action === "create" || fact.action === "propose_supersede") && (fact.knowledge_kind === "failure_resolution" || fact.type === "pitfall")) {
+    const evidence = citedFailureEvidence(fact.evidence_refs, ctx.seqMap, ctx.descriptor.failure_signatures);
+    if (evidence.cited.length > 0 && evidence.cited.length === evidence.transient.length) {
+      return reject("transient_retry", `every cited failure line (${evidence.transient.join(", ")}) is a transient retry: the unchanged command succeeded with nothing between`);
+    }
   }
 
   const normalizedScope = compiled !== null && !commandSignatureNamesPath(compiled) ? GLOBAL_SCOPE : scope.normalized;

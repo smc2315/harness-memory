@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import type { EpisodeDescriptor } from "../src/core/episode-types";
-import { EXTRACTION_SCHEMA, type ExtractionFact } from "../src/core/extraction-types";
+import { EXTRACTION_SCHEMA, REJECTION_CODES, type ExtractionFact } from "../src/core/extraction-types";
 import { semanticKey } from "../src/core/ids";
 import type { LedgerLine } from "../src/core/ledger-types";
 import { HORIZONS, SIDE_EFFECTS, type TriggerSignature } from "../src/core/vocabulary";
@@ -50,6 +50,16 @@ const s02SeqMap = seqMapOf(s02Lines);
 const scopedLines: LedgerLine[] = [...s02Lines, toolOkLine("cat src/index.ts", { seq: 2006, turn_key: "p2", scope_refs: ["src/index.ts"], program_token: "cat" })];
 const scoped = descriptorFor(scopedLines);
 const scopedSeqMap = seqMapOf(scopedLines);
+
+/** rc.4 §4.1: a correction turn whose failure is a transient retry (`npm test` exit 127, the identical `npm test` passes next) plus a package.json read. */
+const transientLines: LedgerLine[] = [
+  promptLine("don't guess at the lint script, it is documented in package.json", { seq: 3201, turn_key: "p32", correction: 1 }),
+  toolFailLine("npm test", "Exit code 127\nbash: npm: command not found", { seq: 3202, turn_key: "p32", program_token: "pm test", failure_class: "exit_127" }),
+  toolOkLine("npm test", { seq: 3203, turn_key: "p32", program_token: "pm test", resolution_of: "bash|exit_127|pm test", output_head: "Test Files  3 passed (3)" }),
+  toolOkLine("cat package.json", { seq: 3204, turn_key: "p32", scope_refs: ["package.json"], program_token: "cat" }),
+];
+const transient = descriptorFor(transientLines);
+const transientSeqMap = seqMapOf(transientLines);
 
 const EXISTING = new Set(["mem-1", "0f7f2a3c-1b2d-4e5f-8a9b-0c1d2e3f4a5b"]);
 
@@ -156,6 +166,21 @@ describe("fixtures", () => {
     expect(kept.lifecycle_triggers).toEqual(["before_tool", "before_model"]);
     expect(kept.normalizedScope).toBe("src/**");
     expect(kept.semanticKey).toBe(semanticKey("pitfall", "src/**", "", kept.summary));
+  });
+
+  test("transient-retry.json (rc.4 §4.1 V14): facts whose cited failure evidence is all transient are rejected; the correction fact survives", () => {
+    expect(transient.flags).toEqual({ correction: 1, failure: 1, resolution: 1, transient_retry: 1 });
+    expect(transient.evidence_weight).toBe(1);
+    const result = validateRawExtraction({ ...baseInput(transient, transientSeqMap), raw: loadExtractionFixture("transient-retry.json") });
+    expect(result.suspect).toBe(false);
+    expect(result.outcomes).toEqual([
+      expect.objectContaining({ ordinal: 0, action: "create", outcome: "rejected", rejection: "transient_retry", detail: "every cited failure line (e3202, e3203) is a transient retry: the unchanged command succeeded with nothing between" }),
+      expect.objectContaining({ ordinal: 1, action: "propose_supersede", outcome: "rejected", rejection: "transient_retry", detail: "every cited failure line (e3202) is a transient retry: the unchanged command succeeded with nothing between" }),
+    ]);
+    expect(result.outcomes.every((outcome) => outcome.relabel === undefined)).toBe(true);
+    expect(result.accepted.map((accepted) => [accepted.ordinal, accepted.type, accepted.normalizedScope])).toEqual([[2, "policy", "package.json"]]);
+    expect(REJECTION_CODES).toContain("transient_retry");
+    expect(REJECTION_CODES.indexOf("transient_retry")).toBeGreaterThan(REJECTION_CODES.indexOf("signature_matches_resolution"));
   });
 });
 
@@ -333,6 +358,44 @@ describe("validator table (§5.6)", () => {
     // reinforce never carries a signature change, so V12 does not judge it.
     const reinforce = run([fact({ action: "reinforce", target_memory_id: "mem-1", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "pm test" } })]);
     expect(reinforce.accepted).toHaveLength(1);
+  });
+
+  test("V14: the transient rejection needs create / propose_supersede, a failure kind or pitfall type, and only transient failure evidence; it sits after V12", () => {
+    const pair = (overrides: Partial<ExtractionFact>) => fact({ evidence_refs: ["e3202", "e3203"], knowledge_kind: "failure_resolution", ...overrides });
+    // reinforce never carries the rejection (V14's scope is create / propose_supersede).
+    expect(run([pair({ action: "reinforce", target_memory_id: "mem-1" })], transient, transientSeqMap).accepted).toHaveLength(1);
+    // a decision that cites the failure is neither failure_resolution nor pitfall.
+    expect(run([pair({ type: "decision", knowledge_kind: "decision", trigger_signature: null, lifecycle_triggers: ["before_model"], evidence_refs: ["e3202"] })], transient, transientSeqMap).accepted).toHaveLength(1);
+    // the seat: V14 runs after V2–V12, so a global signature-less pitfall is still V3's scope_mismatch, not transient_retry.
+    expect(run([pair({ trigger_signature: null, lifecycle_triggers: ["before_model"] })], transient, transientSeqMap).outcomes[0]).toMatchObject({ rejection: "scope_mismatch" });
+    // a signature-less pitfall scoped to the episode's own file passes V3 and reaches V14: rejected.
+    expect(run([pair({ trigger_signature: null, lifecycle_triggers: ["before_model"], scope_glob: "package.json", evidence_refs: ["e3202"] })], transient, transientSeqMap).outcomes[0]).toMatchObject({
+      rejection: "transient_retry",
+      detail: "every cited failure line (e3202) is a transient retry: the unchanged command succeeded with nothing between",
+    });
+    // a pitfall of kind correction citing the pair is still a failure lesson: rejected.
+    expect(run([pair({ knowledge_kind: "correction" })], transient, transientSeqMap).outcomes[0]).toMatchObject({ rejection: "transient_retry" });
+    // citing the correction prompt as well does not rescue it: the failure evidence is still all transient.
+    expect(run([pair({ evidence_refs: ["e3201", "e3202", "e3203"] })], transient, transientSeqMap).outcomes[0]).toMatchObject({ rejection: "transient_retry" });
+    // no failure evidence cited → V14 is silent (the prompt and the package.json read).
+    expect(run([pair({ evidence_refs: ["e3201", "e3204"], trigger_signature: null, lifecycle_triggers: ["before_model"], type: "policy", scope_glob: "package.json" })], transient, transientSeqMap).accepted).toHaveLength(1);
+    // a second, genuine resolution in the same episode: cited together with the pair (its tool_fail included) → not all transient; cited alone → untouched.
+    const mixedLines: LedgerLine[] = [
+      ...transientLines,
+      toolFailLine("npm run lint", 'Exit code 1\nnpm ERR! Missing script: "lint"', { seq: 3205, turn_key: "p32", program_token: "pm lint", failure_class: "exit_1" }),
+      toolOkLine("npm run lint -- --fix", { seq: 3206, turn_key: "p32", program_token: "pm lint", resolution_of: "bash|exit_1|pm lint" }),
+    ];
+    const mixed = descriptorFor(mixedLines);
+    expect(mixed.failure_signatures.map((entry) => entry.transient === true)).toEqual([true, false]);
+    expect(mixed.evidence_weight).toBe(3);
+    expect(run([pair({ evidence_refs: ["e3202", "e3203", "e3205", "e3206"] })], mixed, seqMapOf(mixedLines)).accepted).toHaveLength(1);
+    expect(run([pair({ evidence_refs: ["e3205", "e3206"], trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm lint" } })], mixed, seqMapOf(mixedLines)).accepted).toHaveLength(1);
+    // the genuine fix's resolving tool_ok without its tool_fail is not failure evidence (only tool_fail lines and the
+    // recorded resolving lines of transient entries count), so the set is still {e3202, e3203}: rejected.
+    expect(run([pair({ evidence_refs: ["e3202", "e3203", "e3206"] })], mixed, seqMapOf(mixedLines)).outcomes[0]).toMatchObject({
+      rejection: "transient_retry",
+      detail: "every cited failure line (e3202, e3203) is a transient retry: the unchanged command succeeded with nothing between",
+    });
   });
 
   test("V3 for remember turns: a create that cites an explicit remember request may be a repository-wide policy without a signature; the same fact in an ordinary turn is scope_mismatch", () => {
