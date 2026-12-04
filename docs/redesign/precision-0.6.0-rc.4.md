@@ -130,7 +130,8 @@ V13: the signature must match at least one element of the fact's evidence set:
       existing text-citation rule patternCited() / textCitesCommand() (validate.ts:240-266, the V4 rule for
       toolless episodes) for command targets, and with extractScopeRefs(prompt_text) for path targets.
   (a)–(c) use matchSignature() — the hook's own matcher — over input_digest for target command / any / url and over
-  each scope_ref for target path. Pass when any element matches.
+  each scope_ref for target path; the hook's matcher checks the signature's tool glob first, so the glob filters legs
+  (b) and (c) as well, not only (a) (amended at implementation). Pass when any element matches.
 ```
 
 When nothing matches, V13 follows V10's sequence: relabel `signature_unsupported`; a before_tool-only fact is rejected
@@ -242,7 +243,8 @@ Mechanism, all at birth:
   and is never extracted — the flag matters only when the episode yields facts for other reasons.
 - `normalizeFact` (`src/dream/reconcile.ts`), after `kind_without_signal` and before `policy_to_pitfall`: when the
   episode has `flags.grant`, every `pitfall` or `policy` fact whose own summary + details carry no prohibition cue
-  (`never|do not|don't|must not|avoid|stop|하지 마|금지|말 것|않도록|안 된다`) is marked `grant`: a pitfall becomes
+  (`never|do not|don't|must not|avoid|stop|하지 마|금지|말 것|않도록|안 된다`; amended at implementation: the Korean cue is
+  the `-지 마` ending — a superset of `하지 마`, so `쓰지 마` counts, while `이미지마다` is excluded) is marked `grant`: a pitfall becomes
   `policy`, the kind becomes `convention`, the relabel `permission_grant` is recorded. A fact that states a prohibition
   in the same episode ("… 대신 prod에는 쓰지 마") keeps its type and kind.
 - `enforcementDefault` (`src/promotion/authority.ts`) returns `advise` for a `grant` fact before rule 1 (the silent-write
@@ -287,7 +289,8 @@ has the first two and is the model.
      `aliases` field (an alias is a deliberate recall hook; the Korean-alias fixture `test/hook-core.test.ts:573-588`
      depends on it);
    - a prompt of 1–2 content stems keeps a hit only if the single match is exact (the query term itself is an index
-     term of the row, not a prefix expansion) or an alias hit.
+     term of the row, not a prefix expansion) or an alias hit; for k = 2 a row whose one term matches exactly and the
+     other by prefix is kept (one exact match suffices; amended at implementation).
    New suppression kind `low_coverage`. `before_model.min_score` stays 0.35.
 4. **Debug detail.** `result.detail` of the prompt hook (`src/adapters/hook-core.ts`) gains `activated: [{id, source,
    score, lexical_raw, lexical_norm, query_terms}]` and the top three `near_misses` below the gates; the summary line of
@@ -430,7 +433,8 @@ auto-memory is detected and the key is absent, pending schema migrations (`db.mi
 differences (`compareRegistration`). When the installed version is newer (a downgraded package): `warn` with distinct
 text — "installed 0.6.0-rc.5, running 0.6.0-rc.4: the recorded hooks and schema are ahead of this build". No warning for
 version `unknown` (no manifest, or a database created without `hm install`, which has no `installed_version`), or for
-equal versions. `hm status` appends ` | upgrade: run hm install` to its line when the installed version is older and
+equal versions; amended at implementation: "unknown" means both the database `installed_version` and the manifest
+version are absent — doctor and status compare `installedVersion ?? manifest.version`. `hm status` appends ` | upgrade: run hm install` to its line when the installed version is older and
 exposes `version: {running, manifest, installed}` in `--json`; its exit code is unchanged.
 
 ### 6.2 Signature audit
@@ -459,8 +463,8 @@ so do two never-touched active rows with 14 and 12 fires. The drop stays a human
   (`importSourcePath` keeps absolute paths outside the repository, `import-file.ts:107-112`).
 - Config surfaces: four new keys (`before_tool.advise_repeat_hours`, `before_model.min_term_matches`,
   `extraction.auto_activate_types`, `ttl.*`) each get a `pick*` line in `mergeConfig`; `hm install` writes the whole
-  `DEFAULT_CONFIG` into a fresh `config.json`, so `test/cli-install.test.ts` (the `RC1_CONFIG` fixture and the
-  written-config assertions) and `test/cli-doctor-status.test.ts` change with them.
+  `DEFAULT_CONFIG` into a fresh `config.json`, so `test/cli-install.test.ts` (the written-config assertions around the `RC1_CONFIG` fixture; amended at
+  implementation: `RC1_CONFIG` itself stays as rc.1 wrote it) and `test/cli-doctor-status.test.ts` change with them.
 - README.md:450 (debug line contents), README autonomy section (level-dependent expiry of §5.1, the cooldown, the
   allow-list with its recommended value and install default, the `MEMORY.md` division of labour), configuration table
   (new keys), CLI table (`memory:edit`, `memory:why --prompt`, `memory:list` flags), troubleshooting (`install.version`);

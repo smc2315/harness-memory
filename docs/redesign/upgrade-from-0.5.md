@@ -15,6 +15,13 @@ For anyone with an existing `.harness-memory/memory.sqlite` written by 0.3–0.5
 | Database | `user_version` 9–16 | `user_version` 24 (migrations 017–024), backups `memory.sqlite.bak-v<N>` |
 | Embeddings | installed by default | optional (`hm install --with-embeddings`), idle-exit helper |
 
+## Upgrading from 0.6.0-rc.3 to 0.6.0-rc.4
+
+- No schema change: `user_version` stays 24 and no backup is taken. `EXTRACTOR_VERSION` is 2026.12.v3, so the 24-hour raw-output cache is not reused; episodes already extracted are not re-run.
+- Run `hm install --host claude` with Claude Code closed. It re-registers the hooks and stamps `meta.installed_version`; when the install manifest says the previous install was pre-rc.2 and `config.json` still says `"autonomy_level": "standard"`, it flips that one value to `full` (the rc.2 rule, see below); when the `config.json` it finds lacks `extraction.auto_activate_types` (or no file exists yet) and the project's Claude Code auto-memory index file (`~/.claude/projects/<slug>/memory/MEMORY.md` itself) exists, it writes `["pitfall", "policy", "workflow"]` and prints it on the `config` line — harness-memory keeps the enforcing and procedural rows, `MEMORY.md` keeps the decisions and architecture notes you already read. Without auto-memory the key is written as all five types, explicitly; set the list yourself when the detection does not apply; an explicit value is never overridden. Before the run, `hm doctor` (`install.version`) lists exactly these pending changes and `hm status` shows `| upgrade: run hm install`.
+- New keys, all optional, the old behaviour as default: `before_tool.advise_repeat_hours` (4 — an auto `advise` row fires at most once per window per session), `before_model.min_term_matches` (2 — the lexical coverage gate), `extraction.auto_activate_types` (all five types), `ttl.*` (30 / 30 / 7 / 7 / 14 / 90). Under `full`, an auto correction row that never fired and rests on one episode now goes `stale` at its TTL instead of opening a `revalidate` proposal; a `revalidate` proposal already open runs to its own expiry.
+- Stored signatures are not re-validated. Once, after the install: `hm memory:list --signature-unsupported` lists the live rows whose signature matches none of their own cited lines (V13's check over the stored excerpts; 17 of 106 on the author's dump by the first estimate; rows without an evidence excerpt are skipped and counted; lossy at the excerpt clip — 240 characters of a summarized `tool_ok` command, 500 of a failure / resolving line — so read the list before acting); keep the rows worth keeping with a narrower pattern — `hm memory:edit <id> --signature bash:command:regex:<pattern>` makes the row `human` (active rows only: promote or restore a candidate / stale row first) — and `hm memory:demote <id>` the rest. `hm memory:why --prompt "<a recent question>"` shows the new `before_model` gates on your own rows.
+
 ## Upgrading from 0.6.0-rc.2 to 0.6.0-rc.3
 
 - Migration 024 (`user_version` 24, backup `memory.sqlite.bak-v23`) relabels stored auto rows whose `correction` / `failure_resolution` label has no correction, remember or failure signal behind it to `convention` (`docs/redesign/full-autonomy-0.6.0-rc.3.md` §1.2) — 22 rows on the author's dogfood database; no TTL is shortened and no status changes. `hm install --host claude` (the upgrade step below) runs it.
@@ -38,8 +45,8 @@ For anyone with an existing `.harness-memory/memory.sqlite` written by 0.3–0.5
 ## Upgrade steps (Claude Code)
 
 ```bash
-# 0.6.0-rc.3 is a GitHub pre-release, not on npm yet: plain `npm install -g harness-memory` still installs 0.5.1
-npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.3/harness-memory-0.6.0-rc.3.tgz
+# 0.6.0-rc.4 is a GitHub pre-release, not on npm yet: plain `npm install -g harness-memory` still installs 0.5.1
+npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.4/harness-memory-0.6.0-rc.4.tgz
 #   (once published: npm install -g harness-memory@next; or update the project devDependency the same way)
 cd <project>
 hm install --host claude                   # migrates memory.sqlite → v24 (backup first), builds the snapshot, registers 9 hooks
@@ -113,9 +120,12 @@ On the author's real v0.5 databases: v9 (13 memories, 142 evidence rows, 75 lega
 
 `hm uninstall --purge` keeps the `memory.sqlite.bak-v<N>` files for the same reason.
 
-## Known gaps (0.6.0-rc.3)
+## Known gaps (0.6.0-rc.4)
 
 - Live `claude -p` extraction has run in two synthetic sessions only (six calls on the `sonnet` alias; see docs/redesign/phase-e-notes.md); the replay provider covers the tests; the first dogfood run (17 days, one Java/Spring project, Claude Code on WSL) is summarised in CHANGELOG.md and docs/redesign/full-autonomy-0.6.0-rc.2.md. The first live probe failed with `api 404` because the interactive default model was a gateway id — the claude provider now passes `--model sonnet` unless `extraction.model` is set, and such failures show as `probe provider_error` with the API message. Report any probe result other than `ok` / `not_logged_in` with `hm doctor --json`.
 - Exec-form hooks are written when `claude --version` ≥ 2.1.139 or unknown; the minimum is inferred from release mirrors. If Claude Code reports hook errors on every call, re-run `hm install --host claude --hook-form shell`.
-- `fix_scope` proposals carry their payload (scope, triggers, signature) in the proposal rationale; the interactive editor for it is part of `hm review` (Phase C).
+- `fix_scope` proposals carry their payload (scope, triggers, signature) in the proposal rationale; the interactive editor for it is part of `hm review` (Phase C). A stored trigger signature is narrowed directly with `hm memory:edit <id> --signature <spec>` (active rows only; the row becomes human); `fix_signature` proposals stay prose.
 - A `supersede` cycle (two rows each proposed as the other's replacement) is not resolved automatically: both rows wait for the proposals' 30-day expiry (`docs/redesign/full-autonomy-0.6.0-rc.3.md` §3). A `stale` claim against a candidate target has no automatic resolution either: it applies once the target is active, or expires.
+- The advise cooldown's window is bounded by the 256 KiB ledger tail the `PreToolUse` hook reads: in a very busy session an `advise` row fires again sooner than `before_tool.advise_repeat_hours` — never less often than before rc.4.
+- `hm memory:list --signature-unsupported` is lossy by construction: a provenance excerpt keeps 240 characters of a summarized `tool_ok` command and 500 of a failure / resolving line, so a pattern that sits in the clipped tail of a long command is listed as unsupported, and rows without an evidence excerpt (manual `memory:add` rows) are skipped and counted rather than judged. The drop stays a human decision (`hm memory:edit` / `hm memory:demote`).
+- Under `full` nobody is told when a never-fired single-episode row goes stale at its TTL (the daily digest is suppressed); `hm dream` (`staled unused: N`) and `hm memory:history <id>` show it. `standard` keeps the `revalidate` grace for such rows by design.
