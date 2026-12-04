@@ -74,12 +74,22 @@ export function normalizeDigest(text: string): string {
 }
 
 /**
+ * Tool families whose ledger `input_digest` is the target path, not the call (`pickTarget` → `inputDigestFor`,
+ * src/adapters/hook-core.ts): two Edits of one file carry the same digest whatever their old / new strings.
+ */
+const PATH_DIGEST_TOOLS: ReadonlySet<string> = new Set(["edit", "write", "read", "glob", "grep"]);
+
+/**
  * rc.4 §4.1: `ok` re-ran the command of `fail` unchanged — whitespace-normalized digest equality (literal, never
  * `canonicalizeCommand`, which would call `npm test` → `pnpm test` a retry), neither digest clipped at the ledger
  * cap (`LEDGER_LIMITS.input_digest`: a digest of that length may have been cut), and a non-empty digest (review
- * focus 2: two empty digests are "identical" but say nothing — such a pair keeps its ordinary weight).
+ * focus 2: two empty digests are "identical" but say nothing — such a pair keeps its ordinary weight). Judged only
+ * for tools whose digest is the call (bash command, fetch url, mcp / task / other JSON input): a path-digest tool's
+ * failed Edit followed by a successful Edit of the same file is a changed call by construction, never a retry
+ * (final review BIRTH-1).
  */
 function isUnchangedRetry(fail: ToolFailLine, ok: ToolOkLine): boolean {
+  if (PATH_DIGEST_TOOLS.has(fail.tool)) return false;
   if (fail.input_digest.length >= LEDGER_LIMITS.input_digest || ok.input_digest.length >= LEDGER_LIMITS.input_digest) return false;
   const failed = normalizeDigest(fail.input_digest);
   return failed.length > 0 && failed === normalizeDigest(ok.input_digest);
@@ -133,6 +143,15 @@ export function renderContextRef(lines: readonly LedgerLine[]): string | null {
 export function buildEpisodeDescriptor(input: BuildEpisodeInput): EpisodeDescriptor {
   const lines = input.includeAgentLines === true ? [...input.lines] : input.lines.filter((line) => !hasAgent(line));
   const id = episodeId(input.host, input.sessionId, input.turnKey, input.segment);
+  // §4.1 "no tool_ok / tool_fail line lies between": judged over every line of the segment, sub-agent lines included —
+  // they are filtered out of this descriptor below, but a sub-agent's work between a failure and its retry is work.
+  const previousToolOf = new Map<ToolLine, ToolLine | null>();
+  let cursor: ToolLine | null = null;
+  for (const line of input.lines) {
+    if (!isToolLine(line)) continue;
+    previousToolOf.set(line, cursor);
+    cursor = line;
+  }
 
   const promptLine = lines.find((line): line is PromptLine => line.kind === "prompt");
   const assistantLines = lines.filter((line): line is AssistantLine => line.kind === "assistant");
@@ -142,7 +161,6 @@ export function buildEpisodeDescriptor(input: BuildEpisodeInput): EpisodeDescrip
   const seenRefs = new Set<string>();
   const tools = new Set<CanonicalTool>();
   const failures: FailureSignatureEntry[] = [];
-  let previousTool: ToolLine | null = null;
 
   for (const line of lines) {
     if (line.kind === "fired") {
@@ -171,19 +189,20 @@ export function buildEpisodeDescriptor(input: BuildEpisodeInput): EpisodeDescrip
       }
     } else {
       const key = failureKeyOf(line);
+      const previousTool = previousToolOf.get(line) ?? null;
       for (const entry of failures) {
         if (entry.resolved_seq !== null) continue;
         if ((line.resolution_of !== null && line.resolution_of === entry.sig) || entryKey(entry) === key) {
           entry.resolved_seq = line.seq;
-          // §4.1: transient when the entry's tool_fail is the tool line right before this one (prompt, assistant and
-          // fired lines may lie between, no tool_ok / tool_fail) and the command is unchanged.
+          // §4.1: transient when the entry's tool_fail is the tool line right before this one in the whole segment
+          // (prompt, assistant and fired lines may lie between, no tool_ok / tool_fail — a sub-agent's included) and
+          // the command is unchanged.
           if (previousTool !== null && previousTool.kind === "tool_fail" && previousTool.seq === entry.failed_seq && isUnchangedRetry(previousTool, line)) {
             entry.transient = true;
           }
         }
       }
     }
-    previousTool = line;
   }
 
   const correctionFor = input.correctionFor ?? null;

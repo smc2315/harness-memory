@@ -323,9 +323,13 @@ on every call and never shares the pre-tool budget.
 In `buildEpisodeDescriptor` (`src/dream/episode.ts`), when a `tool_ok` line resolves a failure entry, the entry is marked
 `transient: true` when both hold: the two lines' `input_digest` are identical after trimming and collapsing whitespace
 (literal equality for every tool — `canonicalizeCommand` is not used, because it folds `npm test` and `pnpm test` to the
-same `pm test` and would call a manager switch a retry), neither digest is clipped at the ledger cap (500 chars: a
+same `pm test` and would call a manager switch a retry; amended at implementation: literal digest equality for every tool
+whose digest is the call — bash command, fetch url, mcp / task / other JSON input — while path-digest tools (edit, write,
+read, glob, grep: the digest is the file, so a second Edit of the same file is a changed call by construction) are never
+transient), neither digest is clipped at the ledger cap (500 chars: a
 clipped command is never judged identical), and no `tool_ok` / `tool_fail` line lies between `failed_seq` and the
-resolving line. `prompt`, `assistant` and `fired` lines may lie between: "try again" is still a retry, and the PreToolUse
+resolving line (amended at implementation: a sub-agent's tool line counts as lying between, although sub-agent lines are
+not part of the main-agent descriptor). `prompt`, `assistant` and `fired` lines may lie between: "try again" is still a retry, and the PreToolUse
 hook writes its `fired` line before the retried command runs, so a rule advising on the retry must not undo the rule.
 `FailureSignatureEntry.transient?: true` and `EpisodeFlags.transient_retry?: 1` are optional (queue-file compatible).
 `computeEvidenceWeight` credits a transient entry **0** (neither the 2 of a resolution nor the 1 of an open failure:

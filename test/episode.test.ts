@@ -193,7 +193,7 @@ describe("buildEpisodeDescriptor", () => {
     ]);
     expect(twice.failure_signatures).toHaveLength(1);
     expect(twice.failure_signatures[0]).toMatchObject({ failed_seq: 2, resolved_seq: 4 });
-    // the second `npm test` failure is a tool line between the first failure and the success: not a transient retry.
+    // the success is `pnpm test` — a manager switch, so this pair is no transient retry; the duplicate-failure case is pinned in the rc.4 §4.1 boundary test below.
     expect(twice.failure_signatures[0]).not.toHaveProperty("transient");
     expect(twice.evidence_weight).toBe(2);
 
@@ -213,7 +213,7 @@ describe("buildEpisodeDescriptor", () => {
     expect(regression.evidence_weight).toBe(1);
   });
 
-  test("rc.4 §4.1: the unchanged command succeeding right after its failure is a transient retry (weight 0); a manager switch, a tool line between or a clipped digest is not", () => {
+  test("rc.4 §4.1: the unchanged command succeeding right after its failure is a transient retry (weight 0); a manager switch, a tool line between, a repeated failure, a sub-agent line between, a path-digest tool or a clipped digest is not", () => {
     const fail = (digest: string, seq: number) => toolFailLine(digest, "Exit code 127\nbash: npm: command not found", { seq, program_token: "pm test", failure_class: "exit_127" });
 
     // s02: npm test → pnpm test is a real fix, not a retry — weight 2 kept, no mark.
@@ -248,6 +248,53 @@ describe("buildEpisodeDescriptor", () => {
     expect(investigated.failure_signatures[0]).not.toHaveProperty("transient");
     expect(investigated.flags).toEqual({ failure: 1, resolution: 1 });
     expect(investigated.evidence_weight).toBe(2);
+
+    // a second failure of the same signature between the first failure and the success blocks the mark too: the tool line right before the success is that duplicate tool_fail (seq 3), not the entry's own (seq 2).
+    const repeated = build([
+      promptLine("run it", { seq: 1 }),
+      fail("npm test", 2),
+      fail("npm test", 3),
+      toolOkLine("npm test", { seq: 4, program_token: "pm test", resolution_of: "bash|exit_127|pm test" }),
+    ]);
+    expect(repeated.failure_signatures).toHaveLength(1);
+    expect(repeated.failure_signatures[0]).toMatchObject({ failed_seq: 2, resolved_seq: 4 });
+    expect(repeated.failure_signatures[0]).not.toHaveProperty("transient");
+    expect(repeated.evidence_weight).toBe(2);
+
+    // a sub-agent's tool line between is work too (not part of this descriptor, but it lies between): no mark.
+    const delegated = build([
+      promptLine("run it", { seq: 1 }),
+      fail("npm test", 2),
+      toolOkLine("npm install", { seq: 3, program_token: "pm install", agent_id: "sub-1" }),
+      toolOkLine("npm test", { seq: 4, program_token: "pm test", resolution_of: "bash|exit_127|pm test" }),
+    ]);
+    expect(delegated.failure_signatures[0]).toMatchObject({ failed_seq: 2, resolved_seq: 4 });
+    expect(delegated.failure_signatures[0]).not.toHaveProperty("transient");
+    expect(delegated.evidence_weight).toBe(2);
+    expect(delegated.tools).toEqual(["bash"]);
+    expect(delegated.event_count).toBe(3);
+
+    // a path-digest tool (edit / write / read / glob / grep): the digest is the file, not the call, so a failed Edit followed by a
+    // different Edit of the same file that succeeds is a changed call by construction — never transient (final review BIRTH-1).
+    const editPair = build([
+      promptLine("fix the import", { seq: 1 }),
+      toolFailLine("src/app.ts", "String to replace not found", { seq: 2, tool: "edit", host_tool: "Edit", shell_dialect: null, scope_refs: ["src/app.ts"] }),
+      toolOkLine("src/app.ts", { seq: 3, tool: "edit", host_tool: "Edit", shell_dialect: null, scope_refs: ["src/app.ts"], resolution_of: "edit|other|src/app.ts" }),
+    ]);
+    expect(editPair.failure_signatures).toEqual([
+      { sig: "edit|other|src/app.ts", class: "other", tool: "edit", scope_ref: "src/app.ts", program_token: null, failed_seq: 2, resolved_seq: 3 },
+    ]);
+    expect(editPair.flags).toEqual({ failure: 1, resolution: 1 });
+    expect(editPair.evidence_weight).toBe(2);
+    expect(isEligibleForExtraction(editPair)).toEqual({ eligible: true, reason: "evidence" });
+    // a fetch digest is the url, i.e. the call: the identical fetch succeeding next is a retry.
+    const fetchPair = build([
+      promptLine("check the status page", { seq: 1 }),
+      toolFailLine("https://status.example.com/api", "503 Service Unavailable", { seq: 2, tool: "fetch", host_tool: "WebFetch", shell_dialect: null }),
+      toolOkLine("https://status.example.com/api", { seq: 3, tool: "fetch", host_tool: "WebFetch", shell_dialect: null, resolution_of: "fetch|other|" }),
+    ]);
+    expect(fetchPair.failure_signatures[0]).toMatchObject({ transient: true });
+    expect(fetchPair.evidence_weight).toBe(0);
 
     // a digest of exactly LEDGER_LIMITS.input_digest chars was clipped by the ledger and is never judged identical.
     const clipped = `npm test -- ${"a".repeat(LEDGER_LIMITS.input_digest - 12)}`;
