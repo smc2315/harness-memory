@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest";
 
-import { EXTRACTION_LIMITS } from "../src/core/extraction-types";
-import type { LedgerLine } from "../src/core/ledger-types";
-import { buildEpisodeDescriptor } from "../src/dream/episode";
+import { EXTRACTION_LIMITS, EXTRACTOR_VERSION } from "../src/core/extraction-types";
+import { extractionRunId } from "../src/core/ids";
+import { LEDGER_LIMITS, type LedgerLine } from "../src/core/ledger-types";
+import { buildEpisodeDescriptor, renderContextRef } from "../src/dream/episode";
 import { DATA_FENCE_CLOSE, DATA_FENCE_OPEN, TRANSIENT_RETRY_NOTE, buildExtractionPrompt, eventIdMap, renderEventLine, type PromptMemory } from "../src/dream/extract/prompt";
 import type { OffsetLedgerLine } from "../src/dream/ledger";
 import { assistantLine, loadLedgerFixture, promptLine, toolFailLine, toolOkLine } from "./helpers/ledger-fixture";
@@ -197,6 +198,49 @@ describe("buildExtractionPrompt (§5.4)", () => {
     expect(output).toContain('"aliases", "horizon"}]}');
     // The fixed text (instructions + header) stays well inside the cap so the budget logic still has room for events.
     expect(prompt.length).toBeLessThan(EXTRACTION_LIMITS.prompt_chars / 2);
+  });
+
+  test("0.6.0-rc.4 §1.1 / §2 boundary rules: the pattern is copied from the mistake, HTTP calls pin method + path, one lesson per fact, a grant is a policy", () => {
+    const { prompt } = buildExtractionPrompt({ descriptor, lines, existingMemories: [memory] });
+    const instructions = prompt.slice(prompt.indexOf("# Recorded data versus instructions"));
+    const rules = instructions.slice(instructions.indexOf("Boundary rules:"), instructions.indexOf("# Output"));
+    expect(rules).toContain(
+      "- The trigger_signature pattern is a token of the tool call that was the mistake — the tool_fail line, the tool line of the turn the user corrected, or the command the user quotes in the correction — never a word from the summary, from the fix, or from a tool_ok line that merely mentions the thing. If no such token exists, omit the signature and use before_model."
+    );
+    expect(rules).toContain(
+      '- A call to an HTTP API (curl, wget, httpie, Invoke-WebRequest / Invoke-RestMethod, a Python or Node client run through bash) gets pattern_kind: regex over the command text that names the method and the path segment that was wrong, for example "-X PUT .*merge_requests/[0-9]+/merge" or "/issue/failure/". The host, the port, the service name or a path prefix that correct calls also use is never the pattern; substring is wrong for an HTTP call unless the mistake is a literal token (a header name, a wrong query parameter).'
+    );
+    expect(rules).toContain("- A fact states one lesson. An expired token and a wrong path are two facts with two signatures, not one fact with the service name as its signature.");
+    expect(rules).toContain("- A permission or allowance is a policy with knowledge_kind: convention, never a pitfall.");
+    // Order: the rc.2 token-kinds rule, then where the token comes from, HTTP, one lesson; the grant rule follows the code-review rule.
+    expect(rules.indexOf("token that was wrong")).toBeLessThan(rules.indexOf("a token of the tool call that was the mistake"));
+    expect(rules.indexOf("a token of the tool call that was the mistake")).toBeLessThan(rules.indexOf("A call to an HTTP API"));
+    expect(rules.indexOf("A call to an HTTP API")).toBeLessThan(rules.indexOf("A fact states one lesson."));
+    expect(rules.indexOf("A code-review finding")).toBeLessThan(rules.indexOf("A permission or allowance"));
+    expect(rules.indexOf("A permission or allowance")).toBeLessThan(rules.indexOf("- scope_glob is the narrowest glob"));
+    expect(prompt.length).toBeLessThan(EXTRACTION_LIMITS.prompt_chars / 2);
+  });
+
+  test("0.6.0-rc.4 §1.2: the corrected turn's tool lines render at the ledger digest cap (500): a 400-char command is shown in full, a 700-char one is cut at 499 + …", () => {
+    expect(LEDGER_LIMITS.input_digest).toBe(500);
+    const correction = fixtureTurn("s01-correction-only.jsonl", "p1");
+    const longCommand = `curl -sS -f -X PUT https://gitlab.example.com/api/v4/projects/294/merge_requests/12/merge?${"a=1&".repeat(80)}`.slice(0, 400);
+    expect(longCommand).toHaveLength(400);
+    const corrected = [
+      toolFailLine(longCommand, `Exit code 22\n${"curl: (22) The requested URL returned error: 405\n".repeat(20)}`, { seq: 8001, turn_key: "p80", program_token: "curl", exit_code: 22, failure_class: "exit_22" }),
+    ];
+    const correctionDescriptor = descriptorFor(correction, "p1", "episode-prev", corrected);
+    // The stop hook's context_ref and the prompt's "Previous turn" block carry the whole command, not the first 199 chars.
+    expect(correctionDescriptor.context_ref).toContain(`(prev) tool_fail bash(bash): ${longCommand} — exit_22: Exit code 22 curl: (22)`);
+    const { prompt } = buildExtractionPrompt({ descriptor: correctionDescriptor, lines: correction, contextLines: corrected });
+    expect(prompt).toContain(`(prev) tool_fail bash(bash): ${longCommand} — exit_22: `);
+    expect(renderContextRef([toolOkLine("x".repeat(700), { seq: 8002, turn_key: "p80" })])).toBe(`(prev) tool_ok bash(bash): ${"x".repeat(499)}…`);
+  });
+
+  test("0.6.0-rc.4: EXTRACTOR_VERSION is 2026.12.v3, so the run id (the raw-cache key) differs from the rc.3 one", () => {
+    expect(EXTRACTOR_VERSION).toBe("2026.12.v3");
+    expect(extractionRunId("episode-1")).toBe(extractionRunId("episode-1", "2026.12.v3"));
+    expect(extractionRunId("episode-1")).not.toBe(extractionRunId("episode-1", "2026.11.v2"));
   });
 
   test("subagent lines are not rendered", () => {

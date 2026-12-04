@@ -20,7 +20,8 @@ import { failureKeyOf } from "./ledger";
 
 export const MAX_EPISODE_SCOPE_REFS = 50;
 export const CONTEXT_REF_LINES = 12;
-const CONTEXT_FIELD_CHARS = 200;
+/** 0.6.0-rc.4 §1.2: a `(prev)` field renders at the ledger's digest cap (500), so the extractor sees the text V13 checks. */
+const CONTEXT_FIELD_CHARS = LEDGER_LIMITS.input_digest;
 
 export interface BuildEpisodeInput {
   host: Host;

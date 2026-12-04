@@ -7,7 +7,7 @@ import type { LifecycleTrigger, MemoryType } from "../db/schema/types";
 import type { CanonicalToolFamily, ExtractedKnowledgeKind, Horizon, TriggerSignature } from "./vocabulary";
 
 /** Bump when the prompt or schema changes in a way that should re-run old episodes. */
-export const EXTRACTOR_VERSION = "2026.11.v2";
+export const EXTRACTOR_VERSION = "2026.12.v3";
 
 export const EXTRACTION_LIMITS = {
   max_facts: 8,
