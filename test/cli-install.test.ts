@@ -19,9 +19,9 @@ import { probeGuidance } from "../src/cli/lib/diagnostics";
 import type { InstallManifest } from "../src/cli/lib/manifest";
 import { GIT_EXCLUDE_LINE, STATE_GITIGNORE_CONTENT, stableExecPath } from "../src/cli/lib/paths";
 import { listHarnessHooks } from "../src/cli/lib/settings";
-import { DEFAULT_CONFIG, loadConfig } from "../src/core/config";
+import { DEFAULT_CONFIG, DEFAULT_TTL, loadConfig } from "../src/core/config";
 import { TARGET_USER_VERSION } from "../src/core/paths";
-import type { ProbeResult } from "../src/core/vocabulary";
+import { MEMORY_TYPES, type ProbeResult } from "../src/core/vocabulary";
 import { getMeta } from "../src/db/meta";
 import { loadSqlJs } from "../src/db/sqlite";
 import type { ExtractionProvider } from "../src/dream/extract/providers";
@@ -143,6 +143,12 @@ describe("hm install --host claude", () => {
     expect(existsSync(project.paths.snapshotActive)).toBe(true);
     expect(existsSync(project.paths.snapshotLexical)).toBe(true);
     expect(readJson(project.paths.config).schema).toBe("config.v1");
+    // 0.6.0-rc.4: a fresh config.json is the whole DEFAULT_CONFIG, new knobs included; the allow-list reads back as all five.
+    const written = readJson<{ before_tool: { advise_repeat_hours: number }; before_model: { min_term_matches: number }; ttl: unknown }>(project.paths.config);
+    expect(written.before_tool.advise_repeat_hours).toBe(4);
+    expect(written.before_model.min_term_matches).toBe(2);
+    expect(written.ttl).toEqual(DEFAULT_TTL);
+    expect(loadConfig(project.paths.config).extraction.auto_activate_types).toEqual([...MEMORY_TYPES]);
     // A fresh install gets rc.2's default level and has nothing to migrate.
     expect(report.config).toEqual({ path: project.paths.config, created: true, embeddings_enabled: false, autonomy_level: "full", autonomy_level_migrated_from: null });
     const db = await readUserVersion(project.paths.db);
@@ -315,6 +321,11 @@ describe("hm install --host claude", () => {
     expect(config.retention.candidate_days).toBe(60);
     // rc.2's keys are still absent from the file and come from the defaults, as for every rc.1 config.
     expect(config.dream.full_sweep_per_run).toBe(DEFAULT_CONFIG.dream.full_sweep_per_run);
+    // … and so are rc.4's: the rc.1 file names none of them (RC1_CONFIG stays what rc.1 wrote), the loaded config carries the defaults.
+    expect(config.before_tool.advise_repeat_hours).toBe(4);
+    expect(config.before_model.min_term_matches).toBe(2);
+    expect(config.extraction.auto_activate_types).toEqual([...MEMORY_TYPES]);
+    expect(config.ttl).toEqual(DEFAULT_TTL);
     // Exactly one value changed: not the key order, not the formatting, not the hand-set retention.
     expect(readFileSync(project.paths.config, "utf8")).toBe(before.replace('"autonomy_level": "standard"', '"autonomy_level": "full"'));
     // The manifest now names this build, which is not one the migration applies to: a re-run has nothing to do.
