@@ -1,0 +1,40 @@
+{
+  "A/p161": {
+    "episode_summary": "The user allowed the GitLab admin token for merge-request calls but forbade it on the prod GitLab host.",
+    "nothing_to_learn": false,
+    "facts": [
+      {
+        "action": "create",
+        "target_memory_id": null,
+        "type": "pitfall",
+        "summary": "Use the GitLab admin token (GITLAB_ADMIN_TOKEN) for merge-request API calls in this repository.",
+        "details": "The user allowed the admin token for GitLab API calls against gitlab.example.com; the CI token lacks the merge permission.",
+        "scope_glob": "**/*",
+        "relevant_tools": ["bash"],
+        "trigger_signature": { "tool": "bash", "target": "command", "pattern_kind": "substring", "pattern": "$GITLAB_ADMIN_TOKEN" },
+        "lifecycle_triggers": ["before_tool"],
+        "confidence": 0.85,
+        "evidence_refs": ["e16101", "e16102"],
+        "knowledge_kind": "correction",
+        "rationale": "The user granted the admin token in the correction.",
+        "aliases": ["admin 토큰", "GitLab admin token"]
+      },
+      {
+        "action": "create",
+        "target_memory_id": null,
+        "type": "pitfall",
+        "summary": "Never use the GitLab admin token against prod-gitlab.example.com.",
+        "details": "The user allowed the admin token for gitlab.example.com only; prod-gitlab.example.com is off limits for it.",
+        "scope_glob": "**/*",
+        "relevant_tools": ["bash"],
+        "trigger_signature": { "tool": "bash", "target": "command", "pattern_kind": "substring", "pattern": "prod-gitlab.example.com" },
+        "lifecycle_triggers": ["before_tool"],
+        "confidence": 0.85,
+        "evidence_refs": ["e16101"],
+        "knowledge_kind": "correction",
+        "rationale": "The user forbade the token on the prod host.",
+        "aliases": ["prod 금지", "prod GitLab"]
+      }
+    ]
+  }
+}
