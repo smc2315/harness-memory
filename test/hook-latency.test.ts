@@ -2,7 +2,8 @@
  * Latency smoke (plan §4 B2): the in-process `pre-tool` path against a 300-memory snapshot must stay
  * well under the 50–90 ms process budget of spec §6.3 — median ≤ 15 ms here (override with
  * HM_LATENCY_BUDGET_MS on slow CI boxes). Every run re-reads the snapshot and the ledger tail from
- * disk, exactly like a fresh hook process would.
+ * disk, exactly like a fresh hook process would. The `prompt` path (MiniSearch load + lexical query over
+ * the same 300 rows) has its own budget, `HM_PROMPT_LATENCY_BUDGET_MS` (default 40 ms; CI sets its own).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -13,6 +14,7 @@ import type { ClaudeCodeHookStdin, NormalizedHookInput } from "../src/core/hook-
 import { bashStdin, claudeStdin, createHarnessFixture, generateMemories, recordingRuntime, type HarnessFixture, type RecordingRuntime } from "./helpers/snapshot-fixture";
 
 const BUDGET_MS = Number.parseFloat(process.env.HM_LATENCY_BUDGET_MS ?? "15");
+const PROMPT_BUDGET_MS = Number.parseFloat(process.env.HM_PROMPT_LATENCY_BUDGET_MS ?? "40");
 const RUNS = 31;
 
 function normalize(stdin: ClaudeCodeHookStdin): NormalizedHookInput {
@@ -80,5 +82,47 @@ describe("pre-tool latency smoke (300 memories)", () => {
     expect(result.decision).toBe("deny");
     expect(result.activated.length).toBeGreaterThan(0);
     expect(result.activated.length).toBeLessThanOrEqual(3);
+  });
+});
+
+describe("prompt latency smoke (300 memories)", () => {
+  let fixture: HarnessFixture;
+  let recording: RecordingRuntime;
+  let counter = 0;
+  const prompts = ["do we need a readme?", "why did the build fail yesterday", "write a unit test for the patch service", "테스트 전에 시드 스크립트를 먼저 실행해야 해?"];
+
+  function nextPrompt(): NormalizedHookInput {
+    counter += 1;
+    return normalize(claudeStdin(fixture, "UserPromptSubmit", { prompt: prompts[counter % prompts.length]!, prompt_id: `p-lat-prompt-${String(counter)}` }));
+  }
+
+  beforeAll(() => {
+    fixture = createHarnessFixture({ memories: generateMemories(300) });
+    recording = recordingRuntime(fixture);
+  });
+
+  afterAll(() => {
+    fixture.cleanup();
+  });
+
+  test(`median in-process prompt run ≤ ${String(PROMPT_BUDGET_MS)} ms for English and Korean prompts`, async () => {
+    // Warm-up: minisearch import, index load, module caches.
+    for (let index = 0; index < 5; index += 1) {
+      const input = nextPrompt();
+      await runHook(input.event, input, recording.runtime);
+    }
+    const samples: number[] = [];
+    for (let index = 0; index < RUNS; index += 1) {
+      const input = nextPrompt();
+      const started = performance.now();
+      const result = await runHook(input.event, input, recording.runtime);
+      samples.push(performance.now() - started);
+      expect(result.status).toBe("ok");
+    }
+    const p50 = median(samples);
+    const max = Math.max(...samples);
+    // eslint-disable-next-line no-console
+    console.info(`prompt in-process: p50 ${p50.toFixed(2)} ms, max ${max.toFixed(2)} ms over ${String(RUNS)} runs / 300 memories`);
+    expect(p50).toBeLessThanOrEqual(PROMPT_BUDGET_MS);
   });
 });
