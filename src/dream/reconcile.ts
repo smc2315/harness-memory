@@ -391,7 +391,12 @@ export interface NormalizedFact {
   knowledgeKind: KnowledgeKind;
   failureClasses: string[];
   relabels: string[];
+  /** 0.6.0-rc.4 §2: the fact is a permission grant (relabel `permission_grant`); enforcement is advise and a remembered one gets no hard subtype. */
+  grant: boolean;
 }
+
+/** 0.6.0-rc.4 §2: a prohibition stated inside a grant turn ("… 대신 prod에는 쓰지 마") keeps its type and kind. */
+const PROHIBITION_CUE = /\b(?:never|do not|don'?t|must not|avoid|stop)\b|지\s?마(?:세요|라|요)?(?![가-힣])|금지|말\s?것|않도록|안\s?된다/i;
 
 export function normalizeFact(
   fact: ValidatedFact,
@@ -419,6 +424,17 @@ export function normalizeFact(
   ) {
     knowledgeKind = "convention";
     relabels.push("kind_without_signal");
+  }
+
+  // Permission grants (0.6.0-rc.4 §2), decided before the row exists: a pitfall / policy fact of a grant turn whose own
+  // text states no prohibition is the allowance itself — policy, kind convention, relabel `permission_grant`. After the
+  // kind rule and before the type boundary, so a grant written as a correction policy with a signature stays a policy.
+  let grant = false;
+  if (flags.grant === 1 && (type === "pitfall" || type === "policy") && !PROHIBITION_CUE.test(`${fact.summary}\n${fact.details}`)) {
+    grant = true;
+    type = "policy";
+    knowledgeKind = "convention";
+    relabels.push("permission_grant");
   }
 
   // Type boundary: a correction / failure-resolution with a signature is a pitfall, not a policy.
@@ -470,6 +486,7 @@ export function normalizeFact(
     knowledgeKind,
     failureClasses: [...failureClasses].sort(),
     relabels,
+    grant,
   };
 }
 
@@ -840,8 +857,9 @@ function createInputFor(state: RunState, normalized: NormalizedFact, supersedes:
   // reinforce never rewrites them, the first extraction's verdict stands.
   const signaturePrecision = hasSignature ? fact.signature_precision : null;
   const sideEffect = hasSignature ? fact.side_effect : null;
+  const grant = normalized.grant;
   const enforcement = remember
-    ? rememberEnforcement(normalized.type, hasSignature, state.ctx.config)
+    ? rememberEnforcement(normalized.type, hasSignature, state.ctx.config, { grant })
     : enforcementDefault({
         type: normalized.type,
         authority,
@@ -858,6 +876,7 @@ function createInputFor(state: RunState, normalized: NormalizedFact, supersedes:
         sideEffect,
         horizon: fact.horizon,
         evidenceScore: state.descriptor.evidence_weight,
+        grant,
       });
   return {
     type: normalized.type,
@@ -873,8 +892,9 @@ function createInputFor(state: RunState, normalized: NormalizedFact, supersedes:
     supersedesMemoryId: supersedes?.id ?? null,
     relevantTools: normalized.relevantTools,
     promotionSource: state.isImport || remember ? "manual" : "auto",
-    // A remembered policy with a signature is a hard policy (its enforcement is before_tool.hard_policy, §7.3).
-    ...(remember && normalized.type === "policy" && hasSignature ? { policySubtype: "hard" as const } : {}),
+    // A remembered policy with a signature is a hard policy (its enforcement is before_tool.hard_policy, §7.3); a remembered
+    // grant keeps a null subtype (0.6.0-rc.4 §2).
+    ...(remember && !grant && normalized.type === "policy" && hasSignature ? { policySubtype: "hard" as const } : {}),
     ...(remember ? { statusReason: REMEMBER_STATUS_REASON } : {}),
     authority,
     sourceKind: state.isImport ? "import" : "extraction",
@@ -959,7 +979,7 @@ function createRow(state: RunState, normalized: NormalizedFact, supersedes: Memo
 function adoptRememberTwin(state: RunState, normalized: NormalizedFact, twin: MemoryRecord): ReinforcedStep {
   const reason = rememberTransitionReason(state.descriptor.id);
   const hasSignature = twin.triggerSignature !== null && twin.signatureKey.length > 0;
-  const wanted = rememberEnforcement(twin.type, hasSignature, state.ctx.config);
+  const wanted = rememberEnforcement(twin.type, hasSignature, state.ctx.config, { grant: normalized.grant });
   if (twin.authority === "auto") {
     if (twin.status === "active") {
       adoptActiveMemory(state.db, { memoryId: twin.id, reason, now: state.ctx.now, runId: state.runId, statusReason: REMEMBER_STATUS_REASON });

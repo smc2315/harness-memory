@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, test } from "vitest";
 import type { Database as SqlJsDatabase } from "sql.js";
 
+import { compileSignature } from "../src/activation/signature";
 import { memoryTableRow } from "../src/cli/lib/memory-render";
 import { DEFAULT_CONFIG, DEFAULT_TTL, type HarnessConfig } from "../src/core/config";
 import type { EpisodeDescriptor } from "../src/core/episode-types";
@@ -2915,5 +2916,183 @@ describe("extraction.auto_activate_types (0.6.0-rc.4 §4.2): a disabled type sta
     expect(shadow.op.report.outcomes[0]?.detail).toContain("tier=candidate:type_disabled");
     expect(memories.getById(offId)).toMatchObject({ status: "candidate", evidenceScore: 2, distinctSessionCount: 2 });
     expect(selectAll(db, "SELECT event_type FROM audit_log WHERE event_type = 'auto_activation_shadow'")).toEqual([]);
+  });
+});
+
+describe("0.6.0-rc.4 §2 permission grants: born policy / convention / advise, never pitfall or soft_deny", () => {
+  const GRANT_PROMPT = "아니, 그 $GITLAB_ADMIN_TOKEN 써도 돼. 대신 prod-gitlab.example.com에는 쓰지 마.";
+  const REMEMBER_GRANT_PROMPT = "앞으로 그 $GITLAB_ADMIN_TOKEN 써도 돼. 기억해.";
+  const TOKEN_CALL = 'curl -X PUT -H "PRIVATE-TOKEN: $GITLAB_ADMIN_TOKEN" https://gitlab.example.com/api/v4/projects/12/merge_requests/34/merge';
+  const GRANT_SUMMARY = "Use the GitLab admin token (GITLAB_ADMIN_TOKEN) for merge-request API calls in this repository.";
+  const GRANT_DETAILS = "The user allowed the admin token for GitLab API calls against gitlab.example.com; the CI token lacks the merge permission.";
+  const GRANT_SIGNATURE = { tool: "bash", target: "command", pattern_kind: "substring", pattern: "$GITLAB_ADMIN_TOKEN" } as const;
+  const GRANT_KEY = "bash|command|substring|$gitlab_admin_token";
+
+  /** Grant + prohibition prompt (e1: correction by `대신`, grant by `써도 돼`) → the allowed call succeeds (e2) → Stop (e3). */
+  function grantLines(turnKey: string, seqBase: number): LedgerLine[] {
+    return [
+      promptLine(GRANT_PROMPT, { seq: seqBase, turn_key: turnKey, correction: 1, grant: 1 }),
+      toolOkLine(TOKEN_CALL, { seq: seqBase + 1, turn_key: turnKey, program_token: "curl", output_head: "merged" }),
+      assistantLine("Merged MR !34 with the admin token on gitlab.example.com; prod-gitlab.example.com stays untouched.", { seq: seqBase + 2, turn_key: turnKey }),
+    ];
+  }
+
+  /** The grant as the extractor may write it: a pitfall with a signature on the token and a correction kind. */
+  function grantFact(overrides: Partial<ExtractionFact> = {}): ExtractionFact {
+    return factFixture({ type: "pitfall", summary: GRANT_SUMMARY, details: GRANT_DETAILS, trigger_signature: { ...GRANT_SIGNATURE }, knowledge_kind: "correction", evidence_refs: ["e1", "e2"], aliases: ["admin 토큰"], ...overrides });
+  }
+
+  /** The prohibition of the same turn: its own text states a prohibition, so the grant relabel leaves it alone. */
+  function prohibitionFact(): ExtractionFact {
+    return factFixture({
+      type: "pitfall",
+      summary: "Never use the GitLab admin token against prod-gitlab.example.com.",
+      details: "The user allowed the admin token for gitlab.example.com only; prod-gitlab.example.com is off limits for it.",
+      trigger_signature: { tool: "bash", target: "command", pattern_kind: "substring", pattern: "prod-gitlab.example.com" },
+      knowledge_kind: "correction",
+      evidence_refs: ["e1"],
+      aliases: ["prod 금지"],
+    });
+  }
+
+  /** The validator's shape of a fact as reconcile step 2 receives it, the signature compiled as validateFact compiles it. */
+  function validatedGrant(fact: ExtractionFact): ValidatedFact {
+    const compiled = fact.trigger_signature === null ? null : compileSignature(fact.trigger_signature);
+    if (compiled !== null && !compiled.ok) throw new Error(compiled.detail);
+    return {
+      ...fact,
+      ordinal: 0,
+      compiledSignature: compiled === null ? null : compiled.compiled,
+      semanticKey: "k",
+      normalizedScope: "**/*",
+      relabels: [],
+      signature_precision: compiled === null ? null : "mistake_exact",
+      side_effect: "read",
+      horizon: "durable",
+    };
+  }
+
+  test("normalizeFact grant turn: a pitfall / policy fact becomes policy / convention with relabel permission_grant — after kind_without_signal, before policy_to_pitfall", () => {
+    const grantEpisode = episodeDescriptor({ flags: { correction: 1, grant: 1 } });
+    const relabelled = normalizeFact(validatedGrant(grantFact()), grantEpisode, new Map(), null);
+    expect(relabelled).toMatchObject({ type: "policy", knowledgeKind: "convention", grant: true, relabels: ["permission_grant"], lifecycleTriggers: ["before_tool"] });
+    expect(relabelled.semanticKey).not.toBe("k");
+    // policy + signature + correction kind would be policy_to_pitfall; the grant decides first and the type stays policy.
+    expect(normalizeFact(validatedGrant(grantFact({ type: "policy" })), grantEpisode, new Map(), null)).toMatchObject({ type: "policy", knowledgeKind: "convention", grant: true, relabels: ["permission_grant"] });
+    // A grant turn without a correction / remember / failure signal: the rc.3 kind rule runs first, then the grant.
+    expect(normalizeFact(validatedGrant(grantFact()), episodeDescriptor({ flags: { grant: 1 }, evidence_weight: 0 }), new Map(), null)).toMatchObject({
+      type: "policy",
+      knowledgeKind: "convention",
+      grant: true,
+      relabels: ["kind_without_signal", "permission_grant"],
+    });
+  });
+
+  test("normalizeFact left alone: a prohibition cue in the fact's own text, a non-pitfall / non-policy type, or an episode without the grant flag", () => {
+    const grantEpisode = episodeDescriptor({ flags: { correction: 1, grant: 1 } });
+    const untouched = { type: "pitfall", knowledgeKind: "correction", grant: false, relabels: [] };
+    expect(normalizeFact(validatedGrant(prohibitionFact()), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "prod 프로젝트에는 admin 토큰을 쓰지 마.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "Stop using the CI token for merge requests.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    // `지마` followed by another syllable is a word, not the `-지 마` ending.
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "이미지마다 캐시 디렉터리를 따로 둔다.", details: "" })), grantEpisode, new Map(), null)).toMatchObject({ type: "policy", grant: true, relabels: ["permission_grant"] });
+    expect(normalizeFact(validatedGrant(grantFact({ type: "workflow" })), grantEpisode, new Map(), null)).toMatchObject({ type: "workflow", knowledgeKind: "correction", grant: false, relabels: [] });
+    expect(normalizeFact(validatedGrant(grantFact()), episodeDescriptor({ flags: { correction: 1 } }), new Map(), null)).toMatchObject(untouched);
+  });
+
+  test("reconcileRun grant turn: the grant row is policy / convention / advise (relabel permission_grant), the prohibition row stays pitfall / correction; both activate under full", () => {
+    const lines = grantLines("p90", 9000);
+    const descriptor = descriptorFromLines(lines, { sessionId: "session-g1", turnKey: "p90" });
+    expect(descriptor.flags).toEqual({ correction: 1, grant: 1 });
+    expect(descriptor.evidence_weight).toBe(1);
+    const result = applyRun(db, { descriptor, lines, output: outputFixture([grantFact(), prohibitionFact()], "The user allowed the admin token except on the prod host.") });
+    expect(result.op.report.factsAccepted).toBe(2);
+    expect(result.op.report.created).toHaveLength(2);
+    const [grantId, prohibitionId] = result.op.report.created as [string, string];
+    expect(result.op.report.activated).toEqual([grantId, prohibitionId]);
+    expect(result.op.report.remembered).toEqual([]);
+    expect(result.op.report.escalated).toEqual([]);
+    expect(result.op.report.outcomes[0]).toMatchObject({ outcome: "activated", memory_id: grantId, relabel: "permission_grant" });
+    expect(result.op.report.outcomes[1]).toMatchObject({ outcome: "activated", memory_id: prohibitionId });
+    expect(result.op.report.outcomes[1]?.relabel).toBeUndefined();
+    expect(memories.getById(grantId)).toMatchObject({
+      type: "policy",
+      knowledgeKind: "convention",
+      enforcement: "advise",
+      authority: "auto",
+      status: "active",
+      policySubtype: null,
+      signatureKey: GRANT_KEY,
+      // the convention TTL (7 days), not the 30 days of a correction row
+      ttlExpiresAt: isoPlus(REPLAY_NOW, { days: 7 }),
+    });
+    expect(memories.getById(prohibitionId)).toMatchObject({
+      type: "pitfall",
+      knowledgeKind: "correction",
+      enforcement: "advise",
+      authority: "auto",
+      status: "active",
+      signatureKey: "bash|command|substring|prod-gitlab.example.com",
+      ttlExpiresAt: isoPlus(REPLAY_NOW, { days: 30 }),
+    });
+    expect(new ProposalRepository(db).countOpen()).toBe(0);
+    expect(derivedRulesConsistent(db)).toBe(true);
+  });
+
+  test("reconcileRun remembered grant: '… 써도 돼. 기억해.' is human / active / remember at advise with a null policy_subtype — never confirm (hard policy) or soft_deny", () => {
+    const lines = [
+      promptLine(REMEMBER_GRANT_PROMPT, { seq: 9100, turn_key: "p91", remember: 1, grant: 1 }),
+      toolOkLine(TOKEN_CALL, { seq: 9101, turn_key: "p91", program_token: "curl", output_head: "merged" }),
+      assistantLine("Merged with the admin token.", { seq: 9102, turn_key: "p91" }),
+    ];
+    const descriptor = descriptorFromLines(lines, { sessionId: "session-g2", turnKey: "p91" });
+    expect(descriptor.flags).toEqual({ remember: 1, grant: 1 });
+    expect(descriptor.evidence_weight).toBe(3);
+    const result = applyRun(db, { descriptor, lines, output: outputFixture([grantFact({ knowledge_kind: "convention" })], "The user asked to remember that the admin token is allowed.") });
+    expect(result.op.report.created).toHaveLength(1);
+    const id = result.op.report.created[0]!;
+    expect(result.op.report.remembered).toEqual([id]);
+    expect(result.op.report.activated).toEqual([]);
+    expect(result.op.report.outcomes[0]).toMatchObject({ outcome: "created", memory_id: id, relabel: "permission_grant", detail: "remember:active" });
+    expect(memories.getById(id)).toMatchObject({
+      type: "policy",
+      knowledgeKind: "convention",
+      authority: "human",
+      status: "active",
+      statusReason: "remember",
+      enforcement: "advise",
+      policySubtype: null,
+      signatureKey: GRANT_KEY,
+      ttlExpiresAt: null,
+    });
+    expect(new TransitionRepository(db).listForMemory(id)).toEqual([]);
+  });
+
+  test("reconcileRun remembered grant twin: a claim that already lives as an auto policy row is adopted as human / remember and keeps advise (twin never raised to confirm / soft_deny)", () => {
+    const twin = memories.create(
+      autoMemory({
+        type: "policy",
+        status: "active",
+        enforcement: "advise",
+        knowledgeKind: "convention",
+        summary: GRANT_SUMMARY,
+        details: GRANT_DETAILS,
+        scopeGlob: "**/*",
+        lifecycleTriggers: ["before_tool"],
+        triggerSignature: { ...GRANT_SIGNATURE },
+        signatureKey: GRANT_KEY,
+      })
+    );
+    const lines = [promptLine(REMEMBER_GRANT_PROMPT, { seq: 9200, turn_key: "p92", remember: 1, grant: 1 }), assistantLine("Noted.", { seq: 9201, turn_key: "p92" })];
+    const descriptor = descriptorFromLines(lines, { sessionId: "session-g3", turnKey: "p92" });
+    const result = applyRun(db, { descriptor, lines, output: outputFixture([grantFact({ knowledge_kind: "convention", evidence_refs: ["e1"] })]), now: isoPlus(REPLAY_NOW, { hours: 1 }) });
+    expect(result.op.report.created).toEqual([]);
+    expect(result.op.report.reinforced).toEqual([twin.id]);
+    expect(result.op.report.remembered).toEqual([twin.id]);
+    expect(result.op.report.outcomes[0]).toMatchObject({ outcome: "reinforced", memory_id: twin.id, relabel: "permission_grant" });
+    expect(result.op.report.outcomes[0]?.detail).toContain("remember:active");
+    // Without the grant the remember enforcement of a policy with a signature is `confirm`; the grant keeps the twin at advise.
+    expect(memories.getById(twin.id)).toMatchObject({ authority: "human", status: "active", statusReason: "remember", enforcement: "advise", policySubtype: null, ttlExpiresAt: null, evidenceCount: 1 });
+    expect(new TransitionRepository(db).listForMemory(twin.id).map((row) => [row.fromStatus, row.toStatus, row.actor])).toEqual([["active", "active", "human"]]);
   });
 });

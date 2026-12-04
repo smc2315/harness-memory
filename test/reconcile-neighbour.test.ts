@@ -85,6 +85,7 @@ function normalizedFixture(input: { summary: string; details?: string; aliases?:
     knowledgeKind: "correction",
     failureClasses: [],
     relabels: [],
+    grant: false,
   };
 }
 

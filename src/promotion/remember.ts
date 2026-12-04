@@ -148,9 +148,12 @@ export function citesRememberPrompt(flags: EpisodeFlags, fact: RememberFactInput
  * signature is a hard policy (`before_tool.hard_policy`, confirm), a pitfall with a signature blocks the first
  * attempt (soft_deny — what the user asked for when they said "never run that here", and what an auto pitfall
  * reaches after two sessions), everything else — including any row without a signature — advises. `deny` stays a
- * manual `hm memory:enforce` decision.
+ * manual `hm memory:enforce` decision. A remembered permission grant (`options.grant`, 0.6.0-rc.4 §2) advises whatever
+ * its type and signature say.
  */
-export function rememberEnforcement(type: MemoryType, hasSignature: boolean, config: Pick<HarnessConfig, "before_tool">): Enforcement {
+export function rememberEnforcement(type: MemoryType, hasSignature: boolean, config: Pick<HarnessConfig, "before_tool">, options: { grant?: boolean } = {}): Enforcement {
+  // 0.6.0-rc.4 §2: a remembered permission grant advises; its twin is never raised to confirm / soft_deny either.
+  if (options.grant === true) return "advise";
   if (!hasSignature) return "advise";
   if (type === "policy") return config.before_tool.hard_policy;
   if (type === "pitfall") return "soft_deny";

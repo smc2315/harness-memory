@@ -158,6 +158,18 @@ describe("enforcementDefault: the silent-write birth (0.6.0-rc.2 design §3 rule
     expect(enforcementDefault(auto({ config: preAPrime, horizon: null }))).toBe("soft_deny");
     expect(enforcementDefault(silentWrite({ config: preAPrime, horizon: "task" }))).toBe("advise");
   });
+
+  test("0.6.0-rc.4 §2: a permission grant advises before rule 1 and rule 2; absent or false it changes nothing; the human defaults are untouched", () => {
+    expect(enforcementDefault(silentWrite({ grant: true }))).toBe("advise");
+    expect(enforcementDefault(silentWrite({ type: "policy", grant: true }))).toBe("advise");
+    const preAPrime: Pick<HarnessConfig, "before_tool"> = { before_tool: { ...DEFAULT_CONFIG.before_tool, auto_enforcement: "soft_deny" } };
+    expect(enforcementDefault(auto({ config: preAPrime, grant: true }))).toBe("advise");
+    expect(enforcementDefault(auto({ config: preAPrime, grant: false }))).toBe("soft_deny");
+    expect(enforcementDefault(silentWrite({ grant: false }))).toBe("soft_deny");
+    expect(enforcementDefault(silentWrite({ grant: undefined }))).toBe("soft_deny");
+    // A human row never reaches enforcementDefault with a grant (remember rows take rememberEnforcement); the §7.3 table stands.
+    expect(enforcementDefault(human({ grant: true }))).toBe("confirm");
+  });
 });
 
 describe("decideTier (§7.4)", () => {

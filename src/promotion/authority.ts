@@ -90,6 +90,8 @@ export interface EnforcementDefaultInput {
   horizon?: Horizon | null;
   /** Evidence score the row has at birth (sum of evidence_weight over its evidence episodes); default 0. */
   evidenceScore?: number;
+  /** 0.6.0-rc.4 §2: the fact is a permission grant (normalizeFact's `permission_grant`); the auto rules yield advise. */
+  grant?: boolean;
 }
 
 const STRONG_IMPORT_WORDING = /\b(?:never|must not|always|do not)\b|절대|반드시|항상/i;
@@ -125,6 +127,8 @@ export function enforcementDefault(input: EnforcementDefaultInput): Enforcement 
     return "advise";
   }
   // Auto rules. Knowledge about the current task's state is advisory however it was learned (design §2).
+  // 0.6.0-rc.4 §2: a permission grant advises — before rule 1, whose `policy` alternative the relabelled type would meet.
+  if (input.grant === true) return "advise";
   if (input.horizon === "task") return "advise";
   const correctionDerived = input.knowledgeKind === "correction" || input.knowledgeKind === "failure_resolution";
   // Rule 1 (design §3): a mistake that succeeds silently. `auto_enforcement_silent_write: "advise"` turns the rule
