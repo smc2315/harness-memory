@@ -80,9 +80,9 @@ export function buildMemoryAddInput(ctx: CommandContext): { input: CreateMemoryI
   let signatureKey = "";
   const signatureSpec = flagString(ctx.args, "signature");
   if (signatureSpec !== null) {
-    const compiled = compileSignatureSpec(signatureSpec);
-    triggerSignature = compiled.signature;
-    signatureKey = compiled.compiled.signature_key;
+    const { signature, compiled } = compileSignatureSpec(signatureSpec);
+    triggerSignature = signature;
+    signatureKey = compiled.signature_key;
   }
   const hasSignature = triggerSignature !== null;
 

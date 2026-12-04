@@ -1,5 +1,5 @@
 /**
- * The 33 commands of spec §11, grouped as the spec lists them. Commands this build does not ship
+ * The 35 commands of spec §11 (its 33 plus `recall` and 0.6.0-rc.4's `memory:edit`), grouped as the spec lists them. Commands this build does not ship
  * (Phase C) stay registered so `hm <name>` explains itself and exits 2 instead of "unknown command".
  * Phase C adds an implementation by filling `run` in `COMMAND_RUNNERS` (one module per command under
  * `src/cli/commands/`).

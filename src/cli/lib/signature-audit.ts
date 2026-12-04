@@ -105,8 +105,3 @@ export function auditSignature(signature: TriggerSignature | null, excerpts: rea
   const covered = { ...evidence, toolLines: evidence.toolLines.filter((line) => toolGlobMatches(compiled.compiled.tool, line.tool)) };
   return signatureSupported(compiled.compiled, covered) ? "supported" : "unsupported";
 }
-
-/** The listing predicate (design §6.2): exactly the `unsupported` verdict. */
-export function hasUnsupportedSignature(signature: TriggerSignature | null, excerpts: readonly string[]): boolean {
-  return auditSignature(signature, excerpts) === "unsupported";
-}

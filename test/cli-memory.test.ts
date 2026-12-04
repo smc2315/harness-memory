@@ -1,7 +1,9 @@
 /**
  * `hm memory:*` (spec §4.7, §7.1, §11): add (human candidate, --active, signature, duplicates), list filters,
  * show by prefix, promote / demote / reject / restore / enforce through transitionMemory with actor human,
- * history + trace (transitions, provenance, episodes), stats, export (deterministic SQL) and export-skill.
+ * edit (0.6.0-rc.4: signature narrowing, active rows only, row becomes human, twin collision), list --never-fired /
+ * --signature-unsupported, history + trace (transitions, provenance, episodes), stats, export (deterministic SQL)
+ * and export-skill.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -17,7 +19,7 @@ import type { MemoryShowReport } from "../src/cli/commands/memory-show";
 import type { MemoryStatsReport } from "../src/cli/commands/memory-stats";
 import type { MemoryTransitionReport } from "../src/cli/commands/memory-transitions";
 import type { MemoryWhyReport } from "../src/cli/commands/memory-why";
-import { auditSignature, citedExcerpts, excerptEvidence, excerptMatchText, hasUnsupportedSignature } from "../src/cli/lib/signature-audit";
+import { auditSignature, citedExcerpts, excerptEvidence, excerptMatchText } from "../src/cli/lib/signature-audit";
 import { TARGET_USER_VERSION } from "../src/core/paths";
 import { hasWriteOp } from "../src/db/meta";
 import { ProvenanceRepository } from "../src/db/repositories/provenance";
@@ -83,6 +85,10 @@ describe("hm memory:add", () => {
     const bogus = await runHm(project, ["memory:add", "--type", "nope", "--summary", "A summary long enough to pass"]);
     expect(bogus.code).toBe(2);
     expect(bogus.stderr).toContain("allowed: policy");
+    // a tool glob that resolves to no canonical family (V11's resolver) is refused like memory:edit refuses it (deferred T13 F1)
+    const noTool = await runHm(project, ["memory:add", "--type", "pitfall", "--summary", "A summary long enough to pass", "--signature", "foo:command:cmd:npm test"]);
+    expect(noTool.code).toBe(2);
+    expect(noTool.stderr).toContain("matches no canonical tool");
 
     const first = await runHm(project, ["memory:add", "--type", "workflow", "--summary", "Commit messages are written in English here", "--json"]);
     expect(first.code).toBe(0);
@@ -216,9 +222,10 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
     expect(auditSignature(PUT_REGEX, [FIRED_EXCERPT, "", "   "])).toBe("no_evidence");
     // an error body that echoes the path is not a cited command: a row whose only tool excerpt has no command is skipped, not supported
     expect(auditSignature(PUT_REGEX, ["e7 [tool_fail] bash(bash) class=exit_code sig=bash:exit_code:curl input: error: -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge rejected"])).toBe("no_evidence");
-    expect(hasUnsupportedSignature(SCENARIOS, [FAIL_EXCERPT])).toBe(true);
-    expect(hasUnsupportedSignature(PUT_REGEX, [FAIL_EXCERPT])).toBe(false);
-    expect(hasUnsupportedSignature(PUT_REGEX, [])).toBe(false);
+    // the listing predicate is exactly the `unsupported` verdict (memory-list.ts); supported and no_evidence rows are never listed
+    expect(auditSignature(SCENARIOS, [FAIL_EXCERPT])).toBe("unsupported");
+    expect(auditSignature(PUT_REGEX, [FAIL_EXCERPT])).toBe("supported");
+    expect(auditSignature(PUT_REGEX, [])).toBe("no_evidence");
   });
 
   test("citedExcerpts keeps origin / reinforce rows only", () => {
@@ -256,10 +263,11 @@ describe("hm memory:list --never-fired / --signature-unsupported", () => {
     expect(text.stdout).not.toContain("skipped");
   });
 
-  test("--signature-unsupported lists a row whose pattern is in none of its cited excerpts, not one supported by its tool_fail excerpt, and counts rows without an evidence excerpt", async () => {
+  test("--signature-unsupported lists the rows whose pattern is in none of their cited excerpts, not one supported by its tool_fail excerpt, counts rows without an evidence excerpt, and --limit cuts the listing, not the audit", async () => {
     const FAIL_EXCERPT = "e2 [tool_fail] bash(bash) class=exit_code sig=bash:exit_code:curl input: curl -X PUT https://gitlab.example/api/v4/projects/12/merge_requests/34/merge error: 405 Method Not Allowed";
     const PROMPT_EXCERPT = "e1 [prompt] correction=1 remember=0 merge the request with PUT on the merge endpoint";
     let unsupportedId = "";
+    let runnerId = "";
     let supportedId = "";
     let manualId = "";
     await seedProject(project, (db) => {
@@ -267,10 +275,13 @@ describe("hm memory:list --never-fired / --signature-unsupported", () => {
       const provenance = new ProvenanceRepository(db);
       const episode = insertEpisode(db, {}, CLI_NOW);
       unsupportedId = memories.create(autoMemory({ summary: "Run the scenarios through the replay runner, not directly", status: "active", triggerSignature: { tool: "bash", target: "command", pattern_kind: "substring", pattern: "scenarios" } })).id;
+      runnerId = memories.create(autoMemory({ summary: "Run the replay runner before merging", status: "active", triggerSignature: { tool: "bash", target: "command", pattern_kind: "substring", pattern: "replay-runner" } })).id;
       supportedId = memories.create(autoMemory({ summary: "Merge requests are merged with PUT on the merge endpoint", status: "active", triggerSignature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "-X PUT .*merge_requests/[0-9]+/merge" } })).id;
       for (const [memoryId, seq, excerpt] of [
         [unsupportedId, 1, PROMPT_EXCERPT],
         [unsupportedId, 2, FAIL_EXCERPT],
+        [runnerId, 1, PROMPT_EXCERPT],
+        [runnerId, 2, FAIL_EXCERPT],
         [supportedId, 1, PROMPT_EXCERPT],
         [supportedId, 2, FAIL_EXCERPT],
       ] as const) {
@@ -281,16 +292,29 @@ describe("hm memory:list --never-fired / --signature-unsupported", () => {
     });
 
     const listed = (await runHm(project, ["memory:list", "--signature-unsupported", "--json"])).json<MemoryListReport>();
-    expect(listed).toMatchObject({ signature_unsupported: true, total: 1, skipped_without_evidence: 1 });
-    expect(listed.memories.map((memory) => memory.id)).toEqual([unsupportedId]);
+    expect(listed).toMatchObject({ signature_unsupported: true, total: 2, skipped_without_evidence: 1 });
+    expect(listed.memories.map((memory) => memory.id).sort()).toEqual([unsupportedId, runnerId].sort());
     expect(listed.memories.map((memory) => memory.id)).not.toContain(supportedId);
     expect(listed.memories.map((memory) => memory.id)).not.toContain(manualId);
 
     const text = await runHm(project, ["memory:list", "--signature-unsupported"]);
     expect(text.code).toBe(0);
     expect(text.stdout).toContain("Run the scenarios");
+    expect(text.stdout).toContain("Run the replay runner");
     expect(text.stdout).not.toContain("Merge requests");
-    expect(text.stdout.trimEnd().endsWith("skipped 1 rows without an evidence excerpt")).toBe(true);
+    // the footer is pluralized (final review CLI-3 / INV-2): one skipped row reads `1 row`
+    expect(text.stdout.trimEnd().endsWith("skipped 1 row without an evidence excerpt")).toBe(true);
+
+    // --limit cuts the listing after the audit ran over every live row: a regression passing `limit` into repository.list would examine one row only
+    const limited = (await runHm(project, ["memory:list", "--signature-unsupported", "--limit", "1", "--json"])).json<MemoryListReport>();
+    expect(limited).toMatchObject({ total: 1, skipped_without_evidence: 1 });
+    expect(limited.memories).toHaveLength(1);
+    const limitedText = await runHm(project, ["memory:list", "--signature-unsupported", "--limit", "1"]);
+    expect(limitedText.code).toBe(0);
+    const showing = limitedText.stdout.indexOf("(showing the first 1; raise --limit for more)");
+    const skipped = limitedText.stdout.indexOf("skipped 1 row without an evidence excerpt");
+    expect(showing).toBeGreaterThan(-1);
+    expect(skipped).toBeGreaterThan(showing);
 
     const none = (await runHm(project, ["memory:list", "--signature-unsupported", "--status", "candidate", "--json"])).json<MemoryListReport>();
     expect(none).toMatchObject({ total: 0, skipped_without_evidence: 0, memories: [] });
@@ -478,10 +502,66 @@ describe("hm memory:edit", () => {
     expect(badKind.code).toBe(2);
     expect(badKind.stderr).toContain("allowed: cmd, glob, regex, substring");
 
-    expect((await runHm(project, ["memory:edit", id, "--signature", "bash:command:cmd:npm test", "--triggers", "sometimes"], clockOptions())).code).toBe(2);
-    expect((await runHm(project, ["memory:edit"], clockOptions())).code).toBe(2);
+    // a tool glob that resolves to no canonical family (toolGlobFamilies, V11's resolver) is refused: `foo`, and a wildcard such as `*gitlab*` that reaches MCP tools only by glob
+    const noTool = await runHm(project, ["memory:edit", id, "--signature", "foo:command:cmd:npm test"], clockOptions());
+    expect(noTool.code).toBe(2);
+    expect(noTool.stderr).toContain("--signature tool 'foo' matches no canonical tool");
+    expect(noTool.stderr).toContain("mcp:<server>/<tool>");
+    expect((await runHm(project, ["memory:edit", id, "--signature", "*gitlab*:any:substring:merge_requests"], clockOptions())).code).toBe(2);
+
+    const badTrigger = await runHm(project, ["memory:edit", id, "--signature", "bash:command:cmd:npm test", "--triggers", "sometimes"], clockOptions());
+    expect(badTrigger.code).toBe(2);
+    expect(badTrigger.stderr).toContain("--triggers");
+    const missingId = await runHm(project, ["memory:edit"], clockOptions());
+    expect(missingId.code).toBe(2);
+    expect(missingId.stderr).toContain("missing <id>");
 
     expect(await memoryById(id)).toMatchObject({ authority: "auto", signatureKey: NPM_TEST_KEY });
+  });
+
+  test("a row whose effective triggers lack before_tool is refused (exit 2, the --triggers to pass named) and left untouched; with --triggers before_tool,… the same edit goes through (final review CLI-2)", async () => {
+    const id = await seedRow(humanMemory({ type: "workflow", summary: "Free sql.js statements in finally blocks", lifecycleTriggers: ["before_model"], scopeGlob: "src/db/**" }));
+    const refused = await runHm(project, ["memory:edit", id, "--signature", "bash:command:cmd:npm test"], clockOptions());
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toContain("the row has no before_tool trigger; pass --triggers before_tool,before_model");
+    expect(await memoryById(id)).toMatchObject({ lifecycleTriggers: ["before_model"], signatureKey: "", triggerSignature: null });
+    const editOps = await readProject(project, (db) => Number(db.exec("SELECT COUNT(*) FROM write_ops WHERE kind = 'memory:edit'")[0]!.values[0]![0]));
+    expect(editOps).toBe(0);
+
+    const edited = await runHm(project, ["memory:edit", id, "--signature", "bash:command:cmd:npm test", "--triggers", "before_tool,before_model", "--json"], clockOptions());
+    expect(edited.code).toBe(0);
+    // relevant_tools null means every tool: it already covers bash, so it is kept
+    expect(edited.json<MemoryEditReport>().after).toMatchObject({ lifecycleTriggers: ["before_model", "before_tool"], signatureKey: NPM_TEST_KEY, relevantTools: null, authority: "human" });
+  });
+
+  test("relevant_tools that excluded the new tool are replaced by its families (an `mcp:<server>/*` list gives way to `mcp`); a row without a TTL prints no `(ttl cleared)`; the check hint names a tool memory:why resolves", async () => {
+    // (i) widening: the family glob `mcp` (the only spelling the colon-separated spec can carry) does not match `mcp:gitlab/*`, so the list is replaced.
+    const mcpId = await seedRow(autoMemory({ summary: "Merge requests go through the merge train API", status: "active", triggerSignature: { ...NPM_TEST }, signatureKey: NPM_TEST_KEY, relevantTools: ["mcp:gitlab/*"] }));
+    const widened = await runHm(project, ["memory:edit", mcpId, "--signature", "mcp:any:substring:merge_requests", "--json"], clockOptions());
+    expect(widened.code).toBe(0);
+    expect(widened.json<MemoryEditReport>().after.relevantTools).toEqual(["mcp"]);
+    // the hint for an mcp signature prints the stored tool glob (memory:why --tool accepts the canonical `mcp:…` spelling), not `other`
+    const mcpText = await runHm(project, ["memory:show", mcpId]);
+    expect(mcpText.code).toBe(0);
+
+    // (ii) no TTL to clear: the authority line has no suffix.
+    const noTtlId = await seedRow(autoMemory({ summary: "Run pnpm test instead of npm test here", status: "active", triggerSignature: { ...NPM_TEST }, signatureKey: NPM_TEST_KEY, ttlExpiresAt: null }));
+    const noTtl = await runHm(project, ["memory:edit", noTtlId, "--signature", "bash:command:cmd:npm test --coverage"], clockOptions());
+    expect(noTtl.code).toBe(0);
+    expect(noTtl.stdout).toContain("authority auto → human");
+    expect(noTtl.stdout).not.toContain("(ttl cleared)");
+
+    // (iii) final review CLI-1: a fetch:url signature's hint names `fetch`, which memory:why --tool resolves to the fetch family (not `other`), so the hinted command activates the row.
+    const fetchId = await seedRow(autoMemory({ summary: "The internal status API needs the service token", status: "active", triggerSignature: { tool: "fetch", target: "url", pattern_kind: "substring", pattern: "status.internal.example.com" }, signatureKey: "fetch|url|substring|status.internal.example.com", relevantTools: ["fetch"] }));
+    const fetchEdit = await runHm(project, ["memory:edit", fetchId, "--signature", "fetch:url:regex:status\\.internal\\.example\\.com/api/v1/incidents"], clockOptions());
+    expect(fetchEdit.code).toBe(0);
+    expect(fetchEdit.stdout).toContain("check: hm memory:why --tool fetch --target");
+    const hinted = (await runHm(project, ["memory:why", "--tool", "fetch", "--target", "https://status.internal.example.com/api/v1/incidents?page=2", "--json"], clockOptions())).json<MemoryWhyReport>();
+    expect(hinted.tool).toEqual({ host_name: "fetch", canonical: "fetch", dialect: null });
+    expect(hinted.decision.activated.map((item) => item.id)).toEqual([fetchId]);
+    const mcpEdit = await runHm(project, ["memory:edit", mcpId, "--signature", "mcp:any:substring:merge_requests/34"], clockOptions());
+    expect(mcpEdit.code).toBe(0);
+    expect(mcpEdit.stdout).toContain("check: hm memory:why --tool mcp --target");
   });
 
   test("a twin collision is refused naming the twin and leaves the row untouched", async () => {

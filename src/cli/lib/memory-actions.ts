@@ -14,6 +14,7 @@ import { toolGlobFamilies, toolGlobMatches } from "../../activation/tool-vocabul
 import type { HarnessConfig } from "../../core/config";
 import type { CompiledSignature } from "../../core/snapshot-types";
 import {
+  CANONICAL_TOOL_FAMILIES,
   LIVE_STATUSES,
   PATTERN_KINDS,
   SIGNATURE_TARGETS,
@@ -107,11 +108,19 @@ export function parseSignatureSpec(spec: string): TriggerSignature {
   return signature;
 }
 
-/** parseSignatureSpec + compileSignature (V5 safety, V10 specificity); a rejection is a usage error, as memory:add reports it. */
+/**
+ * parseSignatureSpec + compileSignature (V5 safety, V10 specificity); a rejection is a usage error, as memory:add reports
+ * it. The tool glob must resolve to at least one canonical family through `toolGlobFamilies` — V11's resolver, so the CLI
+ * and the validator agree on "unresolvable": `foo`, and a wildcard such as `*gitlab*` that reaches MCP tools only by
+ * glob (`isReachableTrigger` treats it as unreachable too), are refused; the documented MCP form is `mcp:<server>/<tool>`.
+ */
 export function compileSignatureSpec(spec: string): { signature: TriggerSignature; compiled: CompiledSignature } {
   const parsed = parseSignatureSpec(spec);
   const result = compileSignature(parsed);
   if (!result.ok) throw usageError(`--signature rejected (${result.code}): ${result.detail}`);
+  if (toolGlobFamilies(result.compiled.tool).length === 0) {
+    throw usageError(`--signature tool '${result.compiled.tool}' matches no canonical tool`, `use ${CANONICAL_TOOL_FAMILIES.join(", ")}, mcp:<server>/<tool> or a glob over them`);
+  }
   return { signature: { ...parsed, tool: result.compiled.tool }, compiled: result.compiled };
 }
 
@@ -148,9 +157,16 @@ function coversTool(relevantTools: readonly string[] | null, families: readonly 
  * 0.6.0-rc.4 §1.3 (`hm memory:edit`): narrows the signature of an ACTIVE row in one session — setScope (signature, key,
  * activation class `event`; precision / side effect forgotten; relevant_tools replaced only when they excluded the tool)
  * → needs_scope cleared → human (§7.1 "any human edit", the `enforceMemory` precedent; no authority write on a human row).
+ * The effective triggers (`--triggers`, else the row's) must include `before_tool`: a before_model-only row would store a
+ * signature nothing reads (before-tool.ts suppresses `trigger_mismatch` before the signature), so that is a usage error
+ * naming the `--triggers` to pass (final review CLI-2).
  */
 export function editMemorySignature(db: SqlJsDatabase, memory: MemoryRecord, input: EditSignatureInput, now: string): MemoryRecord {
   assertEditable(memory);
+  const effectiveTriggers = input.lifecycleTriggers ?? memory.lifecycleTriggers;
+  if (!effectiveTriggers.includes("before_tool")) {
+    throw usageError(`the row has no before_tool trigger; pass --triggers before_tool,${memory.lifecycleTriggers.join(",")}`, "a trigger signature is consulted by the PreToolUse hook only");
+  }
   const families = toolGlobFamilies(input.compiled.tool);
   const repository = new MemoryRepository(db, { clock: () => now });
   repository.setScope(memory.id, {

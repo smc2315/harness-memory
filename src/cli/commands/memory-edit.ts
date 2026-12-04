@@ -2,8 +2,10 @@
  * `hm memory:edit <id> --signature <spec> [--scope <glob>] [--triggers <a,b>]` (0.6.0-rc.4 §1.3): narrows a stored
  * trigger signature of an ACTIVE row in one lock session — `<spec>` is the `[!]tool:target:kind:pattern` form of
  * `memory:add` with the same V5 / V10 checks — and makes the row human (§7.1 "any human edit"): TTL, needs_scope and the
- * old signature's precision / side-effect verdicts are cleared, relevant_tools is widened only when it excluded the new
- * tool. A candidate is promoted first, a stale row restored first; superseded / rejected rows are not edited.
+ * old signature's precision / side-effect verdicts are cleared, relevant_tools is replaced by the new tool's families when
+ * it excluded the new tool (kept otherwise). A candidate is promoted first, a stale row restored first; superseded /
+ * rejected rows are not edited; a row whose effective triggers lack before_tool is refused (exit 2) with the `--triggers`
+ * to pass.
  */
 
 import { toolGlobFamilies } from "../../activation/tool-vocabulary";
@@ -32,10 +34,16 @@ export interface MemoryEditReport {
   signature_key: string;
 }
 
-/** Four lines: signature before → after, authority before → after (TTL note), the row, and the `memory:why` check to run next. */
+/**
+ * Four lines: signature before → after, authority before → after (TTL note), the row, and the `memory:why` check to run
+ * next. The hinted `--tool` is the first canonical family of the signature's tool glob, which `memory:why` resolves on the
+ * claude-code host (`canonicalizeHostTool` passes canonical names through); for an `mcp` signature the stored glob itself
+ * is printed, since the hook sees `mcp:<server>/<tool>` and the bare family would match no concrete tool.
+ */
 export function renderEditReport(before: MemoryRecord, after: MemoryRecord): string[] {
   const tool = after.triggerSignature === null ? "*" : after.triggerSignature.tool;
-  const family = toolGlobFamilies(tool)[0] ?? tool;
+  const families = toolGlobFamilies(tool);
+  const family = families[0] === "mcp" && families.length === 1 ? tool : (families[0] ?? tool);
   const ttlCleared = before.ttlExpiresAt !== null && after.ttlExpiresAt === null;
   return [
     `edit: ${shortId(after.id)} signature ${formatSignature(before.triggerSignature)} → ${formatSignature(after.triggerSignature)}`,

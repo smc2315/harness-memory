@@ -27,6 +27,7 @@ import { guard, usageError } from "../lib/cli-error";
 import { readDb } from "../lib/db-access";
 import { memoryToJson, renderMemoryTable, type MemoryJson } from "../lib/memory-render";
 import { parseEnumList, splitList } from "../lib/options";
+import { pluralize } from "../lib/output";
 import { auditSignature, citedExcerpts } from "../lib/signature-audit";
 
 export const memoryListOptions: OptionSpecs = {
@@ -103,7 +104,7 @@ export async function runMemoryList(ctx: CommandContext): Promise<number> {
     ctx.out.result(report, () => {
       const lines = renderMemoryTable(memories);
       if (memories.length >= (filter.limit ?? MEMORY_LIST_DEFAULT_LIMIT)) lines.push(`(showing the first ${String(memories.length)}; raise --limit for more)`);
-      if (signatureUnsupported) lines.push(`skipped ${String(skippedWithoutEvidence)} rows without an evidence excerpt`);
+      if (signatureUnsupported) lines.push(`skipped ${pluralize(skippedWithoutEvidence, "row")} without an evidence excerpt`);
       return lines;
     });
     return EXIT_CODES.ok;
