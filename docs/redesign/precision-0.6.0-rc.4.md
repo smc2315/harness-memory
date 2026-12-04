@@ -240,7 +240,17 @@ Mechanism, all at birth:
   of") is a correction cue, not a negation, so "X 말고 Y 써도 돼" is a grant. The stop hook sets `flags.grant = 1` from the
   prompt text in `buildEpisodeDescriptor` (`src/dream/episode.ts`), like the other flags; `EpisodeFlags.grant?: 1` is
   optional so stored queue files stay valid. A turn whose only signal is the grant has no evidence weight (`no_signal`)
-  and is never extracted — the flag matters only when the episode yields facts for other reasons.
+  and is never extracted — the flag matters only when the episode yields facts for other reasons. (Lexicon amended at
+  implementation, final review: the English negations gain `nobody|no one|none`; a sentence ends at `.` / `!` / `?`
+  followed by whitespace or the end of the text, or at a newline, so `ops.team` / `v1.2` do not split it; an English
+  negation vetoes only the cue's own clause — the text before the cue is judged from the last `,` / `;` / `—` / `–` on, so
+  "Don't worry, you can use the admin token" is a grant — while the Korean negations keep the whole sentence prefix as
+  their window ("쓰지 마, 써도 된다고 누가 그래" stays a prohibition); `-지 마` (with `세요` / `라` / `요`) and `불가` need a
+  non-Hangul follower (`이미지마다`, `불가피하게` are ordinary words; `불가능` stays a negation) and `금지` stays bare because
+  `금지된` / `금지라` are still the prohibition; the bare `ok(ay) to` cue is skipped after `looks|seems|sounds|feels` ("looks
+  ok to me" is a review idiom); and `normalizeFact`'s prohibition-cue list below gains
+  `cannot|can't|should not|shouldn't|won't|nobody|no one|not (allowed|permitted|ok|okay|fine)` while `stop` counts only as
+  the verb form `stop (using|running|calling|doing|pushing)`, so "the Stop hook" does not keep a grant fact a pitfall.)
 - `normalizeFact` (`src/dream/reconcile.ts`), after `kind_without_signal` and before `policy_to_pitfall`: when the
   episode has `flags.grant`, every `pitfall` or `policy` fact whose own summary + details carry no prohibition cue
   (`never|do not|don't|must not|avoid|stop|하지 마|금지|말 것|않도록|안 된다`; amended at implementation: the Korean cue is

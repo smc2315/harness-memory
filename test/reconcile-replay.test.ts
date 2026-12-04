@@ -2995,8 +2995,15 @@ describe("0.6.0-rc.4 §2 permission grants: born policy / convention / advise, n
     expect(normalizeFact(validatedGrant(prohibitionFact()), grantEpisode, new Map(), null)).toMatchObject(untouched);
     expect(normalizeFact(validatedGrant(grantFact({ summary: "prod 프로젝트에는 admin 토큰을 쓰지 마.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
     expect(normalizeFact(validatedGrant(grantFact({ summary: "Stop using the CI token for merge requests.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    // deferred T6 F1: `not allowed`, `should not`, `cannot`, `nobody` are prohibitions too.
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "Force-pushing to main is not allowed.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "You should not use the admin token on prod.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "The CI token cannot merge; nobody uses it for merge requests.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
     // `지마` followed by another syllable is a word, not the `-지 마` ending.
     expect(normalizeFact(validatedGrant(grantFact({ summary: "이미지마다 캐시 디렉터리를 따로 둔다.", details: "" })), grantEpisode, new Map(), null)).toMatchObject({ type: "policy", grant: true, relabels: ["permission_grant"] });
+    // final review BIRTH-4: the noun `Stop` (the Stop hook, a Stop event) is not the prohibition verb; `not needed` / `not the CI token` are not prohibitions either.
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "Register the Stop hook in settings.json before relying on the admin token.", details: "" })), grantEpisode, new Map(), null)).toMatchObject({ type: "policy", grant: true, relabels: ["permission_grant"] });
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "The admin token, not the CI token, merges; a review is not needed.", details: "" })), grantEpisode, new Map(), null)).toMatchObject({ type: "policy", grant: true, relabels: ["permission_grant"] });
     expect(normalizeFact(validatedGrant(grantFact({ type: "workflow" })), grantEpisode, new Map(), null)).toMatchObject({ type: "workflow", knowledgeKind: "correction", grant: false, relabels: [] });
     expect(normalizeFact(validatedGrant(grantFact()), episodeDescriptor({ flags: { correction: 1 } }), new Map(), null)).toMatchObject(untouched);
   });

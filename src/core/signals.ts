@@ -38,20 +38,33 @@ export function detectDecisionMarker(text: string): boolean {
 
 /**
  * Permission grants (0.6.0-rc.4 §2): grant VERB FORMS with a same-sentence negation guard. The bare adjective
- * `allowed` ("the allowed values", allow-lists) is not a cue; `말고` ("instead of") is a correction cue, not a
- * negation; a sentence that ends in `?` is a question. A negation blocks only the cue that follows it in the
- * same sentence, so "Don't push to main. You can use the admin token." is a grant.
+ * `allowed` ("the allowed values", allow-lists) is not a cue; the bare `ok to` after `looks | seems | sounds | feels`
+ * is a review idiom ("looks ok to me"), not a cue; `말고` ("instead of") is a correction cue, not a negation; a
+ * sentence that ends in `?` is a question. A negation blocks only the cue that follows it in the same sentence, so
+ * "Don't push to main. You can use the admin token." is a grant — and an English negation only within the cue's own
+ * clause (`,` / `;` / dashes), so "Don't worry, you can use the admin token." is one too. The Korean negations keep the
+ * whole sentence prefix as their window: "쓰지 마, 써도 된다고 누가 그래" is a prohibition with a rhetorical tail, not a grant.
  */
 export const GRANT_CUES_EN =
-  /\b(?:is|are|'s)\s+(?:allowed|permitted|fine|ok|okay)\s+to\b|\b(?:you|we)\s+(?:may|can)\s+use\b|\bok(?:ay)?\s+to\b|\bgo\s+ahead\s+and\b|\bfeel\s+free\s+to\b/i;
+  /\b(?:is|are|'s)\s+(?:allowed|permitted|fine|ok|okay)\s+to\b|\b(?:you|we)\s+(?:may|can)\s+use\b|(?<!\b(?:looks|seems|sounds|feels)\s+)\bok(?:ay)?\s+to\b|\bgo\s+ahead\s+and\b|\bfeel\s+free\s+to\b/i;
 /** The suffix is required on every `-도` form: `사용해도 안 돼` is no cue. */
 export const GRANT_CUES_KO =
   /써도\s?(?:돼|됨|된다|됩니다|괜찮)|해도\s?(?:돼|됨|된다|됩니다|괜찮)|사용해도\s?(?:돼|됨|된다|됩니다|괜찮)|허락(?:해|했|함|됨)|허용(?:해|했|함|됨)/;
-export const GRANT_NEGATIONS_EN = /\b(?:not|never|isn'?t|aren'?t|don'?t|without|no longer)\b/i;
-/** `안` counts only as a standalone word (`안 써도`, `안써도` at the start): `보안`, `안에` are not negations. */
-export const GRANT_NEGATIONS_KO = /않|(?:^|\s)안(?:\s|$)|없이|금지|불가|말\s?것|지\s?마/;
-/** Splits AFTER each terminator so a sentence keeps its `?` for the question guard. */
-const GRANT_SENTENCE_SPLIT = /(?<=[.!?\n])/;
+export const GRANT_NEGATIONS_EN = /\b(?:not|never|isn'?t|aren'?t|don'?t|without|no longer|nobody|no one|none)\b/i;
+/**
+ * `안` counts only as a standalone word (`안 써도`, `안써도` at the start): `보안`, `안에` are not negations. `-지 마`
+ * (with its `세요` / `라` / `요` endings) and `불가` need a word boundary after them (`이미지마다`, `불가피하게` are ordinary
+ * words; `불가능` stays a negation); `금지` is bare because its inflections (`금지된`, `금지라`) are still the prohibition.
+ */
+export const GRANT_NEGATIONS_KO = /않|(?:^|\s)안(?:\s|$)|없이|금지|불가능|불가(?![가-힣])|말\s?것|지\s?마(?:세요|라|요)?(?![가-힣])/;
+/**
+ * Splits AFTER a terminator that ends a sentence (followed by whitespace or the end of the text) or after a newline, so
+ * a sentence keeps its `?` for the question guard and a dot inside `ops.team` / `v1.2` / `file.ts` does not start a new
+ * sentence.
+ */
+const GRANT_SENTENCE_SPLIT = /(?<=\n)|(?<=[.!?])(?=\s|$)/;
+/** Clause separators of the English negation window: the text before the cue is judged from the last one on. */
+const GRANT_CLAUSE_SPLIT = /[;,]|—|–/;
 
 export function detectPermissionGrant(text: string): boolean {
   for (const sentence of text.split(GRANT_SENTENCE_SPLIT)) {
@@ -60,7 +73,8 @@ export function detectPermissionGrant(text: string): boolean {
       const match = cues.exec(sentence);
       if (match === null) continue;
       const before = sentence.slice(0, match.index);
-      if (!GRANT_NEGATIONS_EN.test(before) && !GRANT_NEGATIONS_KO.test(before)) return true;
+      const clause = before.split(GRANT_CLAUSE_SPLIT).pop() ?? before;
+      if (!GRANT_NEGATIONS_EN.test(clause) && !GRANT_NEGATIONS_KO.test(before)) return true;
     }
   }
   return false;

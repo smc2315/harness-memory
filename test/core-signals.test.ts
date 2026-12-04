@@ -163,6 +163,13 @@ describe("detectPermissionGrant (0.6.0-rc.4 §2: grant verb forms, same-sentence
     "아니, 그 $GITLAB_ADMIN_TOKEN 써도 돼. 대신 prod-gitlab.example.com에는 쓰지 마.",
     "Don't push to main. You can use the admin token for GitLab.",
     "You can use the admin token. Is that ok?",
+    // final review BIRTH-3 (ii): an English negation in an EARLIER CLAUSE of the same sentence (`,` / `;` / dashes) does not veto the cue's clause
+    "Don't worry, you can use the admin token.",
+    "It is not a problem; you can use the shared cache.",
+    "Nothing is blocked — go ahead and run the migration.",
+    // BIRTH-3 (i): `지마` / `불가` inside an ordinary word (`이미지마다`, `불가피하게`) are not negations
+    "이미지마다 캐시 디렉터리를 두고 그 토큰 써도 돼",
+    "불가피하게 그 토큰 써도 돼",
   ])("grant: %j", (text) => {
     expect(detectPermissionGrant(text)).toBe(true);
   });
@@ -176,6 +183,14 @@ describe("detectPermissionGrant (0.6.0-rc.4 §2: grant verb forms, same-sentence
     "Don't go ahead and merge it.",
     "Without a review nobody is allowed to merge.",
     "You are no longer ok to deploy on Fridays.",
+    // deferred T6 F1: `nobody` / `no one` / `none` are negations in their own right
+    "Nobody is allowed to force-push to main.",
+    "No one is allowed to merge without review.",
+    // deferred T6 F2: a dot inside a token (`ops.team`) does not end the sentence, so the negation still covers the cue
+    "Without approval from ops.team nobody is allowed to merge.",
+    // final review BIRTH-3 (iii): the bare `ok to` cue after looks | seems | sounds | feels is a review idiom, not a grant
+    "The diff looks ok to me, merge it.",
+    "This sounds okay to me, but run the tests first.",
     // Korean negations before the cue, same sentence: standalone `안`, `않`, `없이`, `금지`, `불가`, `말 것`, `지 마`
     "그 토큰 안 써도 돼",
     "안써도 돼",
@@ -185,6 +200,10 @@ describe("detectPermissionGrant (0.6.0-rc.4 §2: grant verb forms, same-sentence
     "접근 불가 계정이라 써도 된다는 말은 없었어",
     "운영에는 쓰지 말 것, 써도 된다고 한 적 없어",
     "그 토큰 쓰지 마, 써도 된다고 누가 그래",
+    // the inflected forms stay negations: `금지된` / `금지라`, `불가능`, `쓰지 마세요`
+    "금지된 토큰이라 써도 된다고 볼 수 없어",
+    "사용 불가능한 계정이라 써도 된다는 말은 아니야",
+    "그 토큰은 쓰지 마세요, 써도 된다고 한 적 없어요",
     // the suffix is required on `사용해도`: this holds no cue at all
     "그 토큰 사용해도 안 돼",
     // a sentence ending in `?` is a question, not a grant — also when another sentence follows it
@@ -208,5 +227,12 @@ describe("detectPermissionGrant (0.6.0-rc.4 §2: grant verb forms, same-sentence
     expect(GRANT_CUES_KO.test("써도 돼")).toBe(true);
     expect(GRANT_CUES_KO.test("사용해도 안 돼")).toBe(false);
     expect(GRANT_NEGATIONS_KO.test("말고")).toBe(false);
+    // BIRTH-3 (i): a word boundary after `-지 마` and `불가`; `금지` is bare because its inflections (`금지된`, `금지라`) stay negations
+    expect(GRANT_NEGATIONS_KO.test("이미지마다")).toBe(false);
+    expect(GRANT_NEGATIONS_KO.test("불가피하게")).toBe(false);
+    for (const word of ["쓰지 마", "쓰지마", "쓰지 마세요", "불가", "불가능", "금지", "금지된", "금지라"]) expect(GRANT_NEGATIONS_KO.test(word), word).toBe(true);
+    expect(GRANT_NEGATIONS_EN.test("nobody")).toBe(true);
+    expect(GRANT_NEGATIONS_EN.test("no one")).toBe(true);
+    expect(GRANT_NEGATIONS_EN.test("none")).toBe(true);
   });
 });

@@ -395,8 +395,14 @@ export interface NormalizedFact {
   grant: boolean;
 }
 
-/** 0.6.0-rc.4 §2: a prohibition stated inside a grant turn ("… 대신 prod에는 쓰지 마") keeps its type and kind. */
-const PROHIBITION_CUE = /\b(?:never|do not|don'?t|must not|avoid|stop)\b|지\s?마(?:세요|라|요)?(?![가-힣])|금지|말\s?것|않도록|안\s?된다/i;
+/**
+ * 0.6.0-rc.4 §2: a prohibition stated inside a grant turn ("… 대신 prod에는 쓰지 마") keeps its type and kind. `stop` counts
+ * as the verb form only (`stop using …`): the noun in "the Stop hook" is this project's own vocabulary. `not` counts
+ * only in `not allowed | permitted | ok | okay | fine`, so a grant that says "not needed" / "not the CI token" is not read
+ * as a prohibition.
+ */
+const PROHIBITION_CUE =
+  /\b(?:never|do not|don'?t|must not|cannot|can'?t|should not|shouldn'?t|won'?t|avoid|stop\s+(?:using|running|calling|doing|pushing)|nobody|no one|not\s+(?:allowed|permitted|ok(?:ay)?|fine))\b|지\s?마(?:세요|라|요)?(?![가-힣])|금지|말\s?것|않도록|안\s?된다/i;
 
 export function normalizeFact(
   fact: ValidatedFact,
