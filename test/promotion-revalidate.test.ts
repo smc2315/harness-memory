@@ -219,4 +219,30 @@ describe("revalidateMemory / extendTtlOnFire", () => {
     const task = memories.create(autoMemory({ status: "active", summary: "Task row with a short ceiling", horizon: "task" }));
     expect(extendTtlOnFire(db, task.id, { lastFiredAt: T0, ttl: short }).memory?.ttlExpiresAt).toBe(isoPlus(T0, { days: 1 }));
   });
+
+  test("a reinforced decision / architecture_constraint row is extended to at least knowledge_days from the reinforce (0.6.0-rc.4 design §5.2)", () => {
+    // Born 10 days ago with the 30-day knowledge TTL (20 days left at T0); the reinforce makes evidence_count 2, so the
+    // ladder alone grants 14 days (T0 + 14 < T0 + 20: nothing) — the type-aware floor grants knowledge_days (30).
+    const stored = { ttlExpiresAt: isoPlus(T0, { days: 20 }), revalidateAfter: isoPlus(T0, { days: 5 }) };
+    const plan = computeRevalidation({ evidenceCount: 2, knowledgeKind: "decision", type: "decision", horizon: "durable", ...stored }, T0, DEFAULT_TTL);
+    expect(plan.validationCount).toBe(1);
+    expect(plan.days).toBe(30);
+    expect(plan.ttlExpiresAt).toBe(isoPlus(T0, { days: 30 }));
+    expect(plan.revalidateAfter).toBe(isoPlus(T0, { days: 15 }));
+    expect(computeRevalidation({ evidenceCount: 2, knowledgeKind: "convention", type: "architecture_constraint", horizon: null, ...stored }, T0, DEFAULT_TTL).days).toBe(30);
+    // A rule type with the same kind keeps the ladder: max(14, convention 7) = 14, and the stored day-20 TTL stands.
+    const rule = computeRevalidation({ evidenceCount: 2, knowledgeKind: "convention", type: "workflow", horizon: "durable", ...stored }, T0, DEFAULT_TTL);
+    expect(rule.days).toBe(14);
+    expect(rule.ttlExpiresAt).toBe(isoPlus(T0, { days: 20 }));
+    // A task-horizon knowledge row keeps the task ceiling.
+    expect(computeRevalidation({ evidenceCount: 2, knowledgeKind: "decision", type: "decision", horizon: "task", ...stored }, T0, DEFAULT_TTL).days).toBe(7);
+    // Through the stored row: what reconcile's reinforceRow calls.
+    const row = memories.create(autoMemory({ type: "architecture_constraint", knowledgeKind: "convention", lifecycleTriggers: ["before_model"], status: "active", ...stored }));
+    memories.updateDerived(row.id, { evidenceScore: 2, evidenceCount: 2, distinctSessionCount: 1 });
+    const result = revalidateMemory(db, row.id, { now: T0, closedAt: T0, ttl: DEFAULT_TTL });
+    expect(result.applied).toBe(true);
+    expect(result.memory?.validationCount).toBe(1);
+    expect(result.memory?.ttlExpiresAt).toBe(isoPlus(T0, { days: 30 }));
+    expect(result.memory?.revalidateAfter).toBe(isoPlus(T0, { days: 15 }));
+  });
 });

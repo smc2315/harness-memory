@@ -2,8 +2,10 @@
  * TTL / revalidation math for authority='auto' rows (spec §5.7 step 5, §5.8 (2)(4), §6.4, §12 D4).
  *
  * - ttlDays(v) = min(ttl.max_days, ttl.convention_days · 2^v) with v = validation_count = evidence_count − 1
- * - baseTtlDays(kind) = 30 for correction / failure_resolution, else 7
- * - a reinforce never shrinks a TTL: ttl_expires_at = max(existing, now + max(ttlDays(v), baseTtlDays(kind)))
+ * - baseTtlDays(kind) = ttl.correction_days for correction / failure_resolution, else ttl.convention_days; tierTtlDays(kind,
+ *   horizon, type) (./authority) is ttl.knowledge_days for decision / architecture_constraint, else baseTtlDays(kind)
+ * - a reinforce never shrinks a TTL: ttl_expires_at = max(existing, now + max(ttlDays(v), tierTtlDays(kind, horizon, type))) —
+ *   a reinforced decision / architecture_constraint row gets at least knowledge_days (0.6.0-rc.4 design §5.2)
  * - a fire extends it: ttl_expires_at = max(existing, last_fired_at + ttl.fire_extension_days)
  *   (defaults: 90 / 7 / 14)
  * - 0.6.0-rc.2 (design §2): a `task`-horizon row never gets more than TASK_HORIZON_TTL_DAYS from a reinforce or a fire
@@ -16,6 +18,7 @@ import type { Database as SqlJsDatabase } from "sql.js";
 import { DEFAULT_TTL, type TtlConfig } from "../core/config";
 import type { Authority, Horizon, KnowledgeKind } from "../core/vocabulary";
 import { MemoryRepository, type MemoryRecord } from "../memory/repository";
+import { tierTtlDays } from "./authority";
 
 /** 0.6.0-rc.3's constants, kept exported as the defaults; the live values come from `config.ttl` (0.6.0-rc.4 design §5.2). */
 export const TTL_BASE_DAYS = DEFAULT_TTL.convention_days;
@@ -83,7 +86,7 @@ export function computeRevalidation(
   const validationCount = Math.max(0, memory.evidenceCount - 1);
   // A `task` row is knowledge about the current task's state (design §2): a reinforce never takes it past
   // now + ttl.task_days whatever its kind or validation count. A null / undefined horizon is durable.
-  const days = memory.horizon === "task" ? ttl.task_days : Math.max(ttlDays(validationCount, ttl), baseTtlDays(memory.knowledgeKind, ttl));
+  const days = memory.horizon === "task" ? ttl.task_days : Math.max(ttlDays(validationCount, ttl), tierTtlDays(memory.knowledgeKind, memory.horizon, memory.type, ttl));
   const ttlExpiresAt = laterIso(memory.ttlExpiresAt, addDays(now, days));
   const revalidateAfter = laterIso(memory.revalidateAfter, midpointIso(now, ttlExpiresAt));
 
@@ -108,7 +111,8 @@ export interface RevalidateOptions {
 
 /**
  * §5.7 step 5 for an authority='auto' row in status active or stale: validation_count = evidence_count − 1,
- * ttl_expires_at = max(existing, now + max(ttlDays(v), baseTtlDays(kind))) (a `task` row: now + 7 d), revalidate_after moves to the
+ * ttl_expires_at = max(existing, now + max(ttlDays(v), tierTtlDays(kind, horizon, type))) (a `task` row: now + ttl.task_days; a
+ * reinforced decision / architecture_constraint row gets at least knowledge_days, 0.6.0-rc.4 design §5.2), revalidate_after moves to the
  * midpoint of now and the TTL (never earlier than before), last_verified_at = closedAt. The caller decides
  * whether a stale(ttl_expired) row goes back to active (transitionMemory, actor auto_rule).
  */
