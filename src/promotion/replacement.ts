@@ -35,6 +35,7 @@ import type { Database as SqlJsDatabase } from "sql.js";
 
 import type { TtlConfig } from "../core/config";
 import { createDeterministicId, digestText } from "../core/ids";
+import type { MemoryType } from "../core/vocabulary";
 import { ProposalRepository, type ProposalRecord } from "../db/repositories/proposals";
 import { MemoryRepository, type MemoryRecord } from "../memory/repository";
 import {
@@ -181,6 +182,8 @@ export interface ApplySupersedeInput {
   sessionId?: string | null;
   /** 0.6.0-rc.4: `config.ttl`, forwarded to decideProposal for the replacement's TTL. */
   ttl: TtlConfig;
+  /** 0.6.0-rc.4 §4.2: forwarded to decideProposal (extraction.auto_activate_types). Both callers ask passesTier first, so this alone never decides a replacement. */
+  allowedTypes?: readonly MemoryType[];
 }
 
 export interface ApplySupersedeResult {
@@ -236,6 +239,7 @@ export function applySupersedeResolution(db: SqlJsDatabase, input: ApplySupersed
     transitionReason: input.transitionReason,
     runId: input.runId ?? null,
     ttl: input.ttl,
+    allowedTypes: input.allowedTypes,
   });
   resolution.result.replacementActivated = decision.effects.includes("replacement:active");
   resolution.result.proposalsAccepted.push(proposal.id);

@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { toolGlobFamilies } from "../src/activation/tool-vocabulary";
 import { DEFAULT_CONFIG, DEFAULT_TTL, type HarnessConfig, type TtlConfig } from "../src/core/config";
-import { PRE_TOOL_HOOKED_FAMILIES } from "../src/core/vocabulary";
+import { PRE_TOOL_HOOKED_FAMILIES, type MemoryType } from "../src/core/vocabulary";
 import {
   ACTIVATION_MIN_EVIDENCE,
   FULL_ACTIVATION_MIN_EVIDENCE,
@@ -517,6 +517,50 @@ describe("decideTier (§7.4)", () => {
       expect(decideTier(input({ autonomyLevel: "shadow", evidenceScore: 0, originDecisionMarker: true }))).toEqual({ status: "candidate", reason: "evidence" });
       expect(decideTier(input({ autonomyLevel: "shadow", evidenceScore: 1, originDecisionMarker: true }))).toEqual({ status: "candidate", reason: "evidence" });
       expect(decideTier(input({ autonomyLevel: "off", evidenceScore: 0, originDecisionMarker: true }))).toEqual({ status: "candidate", reason: "autonomy" });
+    });
+
+    describe("extraction.auto_activate_types (0.6.0-rc.4 §4.2): allowedTypes", () => {
+      const RULE_TYPES: readonly MemoryType[] = ["pitfall", "policy", "workflow"];
+      const KNOWLEDGE_TYPES: readonly MemoryType[] = ["decision", "architecture_constraint"];
+      const DISABLED = { status: "candidate", reason: "type_disabled" };
+
+      test("a type outside the list is candidate(type_disabled) under every level; omitted = all five; [] disables everything", () => {
+        // full: rows that activate today — a decision on the knowledge budget, rule rows at evidence 2.
+        expect(decideTier(decision({ allowedTypes: RULE_TYPES }))).toEqual(DISABLED);
+        expect(decideTier(decision({ allowedTypes: RULE_TYPES }, { type: "architecture_constraint" }))).toEqual(DISABLED);
+        expect(decideTier(full({ allowedTypes: KNOWLEDGE_TYPES }))).toEqual(DISABLED);
+        expect(decideTier(full({ allowedTypes: KNOWLEDGE_TYPES }, { type: "policy" }))).toEqual(DISABLED);
+        expect(decideTier(full({ allowedTypes: KNOWLEDGE_TYPES, knowledgeKind: "convention" }, { type: "workflow", hasSignature: false, signatureTool: null, lifecycleTriggers: ["before_model"] }))).toEqual(DISABLED);
+        // Listed types are unaffected.
+        expect(decideTier(full({ allowedTypes: RULE_TYPES }))).toEqual(ACTIVE_30);
+        expect(decideTier(full({ allowedTypes: RULE_TYPES }, { type: "policy" }))).toEqual(ACTIVE_30);
+        expect(decideTier(decision({ allowedTypes: KNOWLEDGE_TYPES }))).toEqual(ACTIVE_30);
+        // Omitted: the rc.3 answers (every other test of this file builds its input without the field).
+        expect(decideTier(full({ allowedTypes: undefined }))).toEqual(ACTIVE_30);
+        expect(decideTier(decision({ allowedTypes: undefined }))).toEqual(ACTIVE_30);
+        // The empty list: nothing auto-activates.
+        expect(decideTier(full({ allowedTypes: [] }))).toEqual(DISABLED);
+        expect(decideTier(decision({ allowedTypes: [] }))).toEqual(DISABLED);
+        // standard / shadow / off: the same answer, with no proposal and no shadow (disabled, not parked for review).
+        expect(decideTier(input({ allowedTypes: RULE_TYPES }, { type: "decision", lifecycleTriggers: ["session_start"] }))).toEqual(DISABLED);
+        expect(decideTier(input({ allowedTypes: KNOWLEDGE_TYPES }, { type: "policy" }))).toEqual(DISABLED);
+        expect(decideTier(input({ allowedTypes: KNOWLEDGE_TYPES }, { hasSignature: false, signatureTool: null }))).toEqual(DISABLED);
+        expect(decideTier(input({ allowedTypes: KNOWLEDGE_TYPES, autonomyLevel: "shadow" }))).toEqual(DISABLED);
+        expect(decideTier(input({ allowedTypes: KNOWLEDGE_TYPES, autonomyLevel: "off" }))).toEqual(DISABLED);
+        expect(decideTier(input({ allowedTypes: KNOWLEDGE_TYPES, autonomyLevel: "off" }, { type: "policy" }))).toEqual(DISABLED);
+        // … and the listed types keep the level's own answers.
+        expect(decideTier(input({ allowedTypes: RULE_TYPES }))).toEqual(ACTIVE_30);
+        expect(decideTier(input({ allowedTypes: RULE_TYPES, autonomyLevel: "shadow" }))).toEqual({ status: "candidate", reason: "autonomy", shadow: "active" });
+        expect(decideTier(input({ allowedTypes: RULE_TYPES }, { type: "policy" }))).toEqual({ status: "candidate", reason: "type", proposal: "activate_policy" });
+      });
+
+      test("order: the replacement check answers first, then the list, before scope / scanner / confidence / caps and the level's chain", () => {
+        expect(decideTier(full({ allowedTypes: [], isReplacementRow: true }))).toEqual({ status: "candidate", reason: "replacement" });
+        expect(decideTier(full({ allowedTypes: [], scanSafe: false }, { scopeGlob: "/abs/**", confidence: 0.1 }))).toEqual(DISABLED);
+        expect(decideTier(input({ allowedTypes: [], autonomyLevel: "off" }, { scopeGlob: "/abs/**" }))).toEqual(DISABLED);
+        expect(decideTier(decision({ allowedTypes: [], knowledgeCapsRemaining: { day: 0 } }))).toEqual(DISABLED);
+        expect(decideTier(full({ allowedTypes: [], capsRemaining: { episode: 0, day: 0 } }))).toEqual(DISABLED);
+      });
     });
   });
 });

@@ -23,6 +23,7 @@ import type { EpisodeFlags } from "../core/episode-types";
 import { AuthorityViolationError } from "../core/errors";
 import {
   maxEnforcement,
+  type MemoryType,
   type ProposalCreator,
   type ProposalDecider,
   type ProposalKind,
@@ -246,6 +247,12 @@ export interface DecideProposalInput {
   transitionReason?: string;
   /** 0.6.0-rc.4 (design §5.2): `config.ttl`, read by the auto_rule supersede activation and the revalidate accept. */
   ttl: TtlConfig;
+  /**
+   * 0.6.0-rc.4 (§4.2): extraction.auto_activate_types. In the `auto_rule` supersede branch a replacement whose type is
+   * outside the list is left a candidate (`replacement:left_candidate(type_disabled)`, the human_row precedent) while the
+   * target is superseded as before. Omitted = every type; human decisions never read it.
+   */
+  allowedTypes?: readonly MemoryType[];
 }
 
 export interface DecideProposalResult {
@@ -334,6 +341,9 @@ export function decideProposal(db: SqlJsDatabase, input: DecideProposalInput): D
               effects.push("replacement:left_candidate(human_row)");
             } else if (actor === "auto_rule" && candidate.status === "stale" && candidate.statusReason !== "ttl_expired") {
               effects.push("replacement:left_stale");
+            } else if (actor === "auto_rule" && input.allowedTypes !== undefined && !input.allowedTypes.includes(candidate.type)) {
+              // 0.6.0-rc.4 §4.2: an active row of a disabled type is not wanted; the contradicted target leaving is the intended state.
+              effects.push("replacement:left_candidate(type_disabled)");
             } else {
               const promoted = transitionMemory(db, {
                 memoryId: candidate.id,
@@ -517,6 +527,8 @@ export interface AutoDemotionInput {
    */
   transitionReason?: string;
   ttl: TtlConfig;
+  /** 0.6.0-rc.4 §4.2: forwarded to decideProposal (extraction.auto_activate_types). */
+  allowedTypes?: readonly MemoryType[];
 }
 
 export interface AutoDemotionResult {
@@ -593,6 +605,7 @@ export function evaluateAutoDemotion(db: SqlJsDatabase, input: AutoDemotionInput
     transitionReason: input.transitionReason,
     runId: input.runId ?? null,
     ttl: input.ttl,
+    allowedTypes: input.allowedTypes,
   });
   return { applied: true, reason: "accepted", decision };
 }

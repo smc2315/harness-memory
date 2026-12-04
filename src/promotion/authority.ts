@@ -196,10 +196,16 @@ export interface DecideTierInput {
    * stored evidence_score ≥ 2.
    */
   originDecisionMarker?: boolean;
+  /**
+   * 0.6.0-rc.4 (§4.2): the types the automatic path may activate (extraction.auto_activate_types). Omitted = all five.
+   * A type outside the list is candidate(`type_disabled`) under every level, checked right after the replacement
+   * check — so no activate_* proposal and no shadow audit row is produced for it either. `[]` disables every type.
+   */
+  allowedTypes?: readonly MemoryType[];
 }
 
-/** `knowledge_cap` (0.6.0-rc.2) is returned only under `full`; `type` (informational types wait for review) only under the other levels. */
-export type TierReason = "evidence" | "cap" | "type" | "replacement" | "autonomy" | "confidence" | "scope" | "trigger" | "security" | "knowledge_cap";
+/** `knowledge_cap` (0.6.0-rc.2) is returned only under `full`; `type` (informational types wait for review) only under the other levels. `type_disabled` (0.6.0-rc.4) is returned under every level for a type outside `allowedTypes`. */
+export type TierReason = "evidence" | "cap" | "type" | "replacement" | "autonomy" | "confidence" | "scope" | "trigger" | "security" | "knowledge_cap" | "type_disabled";
 
 export interface TierDecision {
   status: "active" | "candidate";
@@ -250,7 +256,7 @@ function activeDecision(now: string, ttlDays: number): TierDecision {
 
 /**
  * `full` (0.6.0-rc.2, design §1): no proposal is ever opened and `type` / `autonomy` are never returned.
- * Order: replacement row (checked by the caller) → scope valid → scanner → confidence → then by type:
+ * Order: replacement row and allow-list (both checked by the caller) → scope valid → scanner → confidence → then by type:
  *   - decision / architecture_constraint: knowledge cap (`knowledge_cap`) → active. No evidence or trigger
  *     requirement — the decision marker that made the episode eligible is their evidence.
  *   - pitfall / workflow / policy: trigger (signature or relevant_tools, and reachable) → evidence ≥ 1, where a
@@ -281,17 +287,19 @@ function decideTierFull(input: DecideTierInput): TierDecision {
 }
 
 /**
- * §7.4 under `standard` (and its `shadow` dry run / `off`), evaluated in this order: replacement row → policy
- * (activate_policy proposal) → signature-less global scope (activate_global proposal) → decision /
- * architecture_constraint → autonomy off → scope, trigger, scanner, confidence, evidence ≥ 2, caps → active with
- * TTL (shadow autonomy reports `shadow`). Under `full` the replacement check is followed by decideTierFull, the only
- * reader of `originDecisionMarker`: this chain's bar is the stored evidence_score alone (rc.3 §1.1).
+ * §7.4 under `standard` (and its `shadow` dry run / `off`), evaluated in this order: replacement row → allow-list
+ * (`type_disabled`, every level; 0.6.0-rc.4 §4.2) → policy (activate_policy proposal) → signature-less global scope
+ * (activate_global proposal) → decision / architecture_constraint → autonomy off → scope, trigger, scanner,
+ * confidence, evidence ≥ 2, caps → active with TTL (shadow autonomy reports `shadow`). Under `full` the replacement
+ * and allow-list checks are followed by decideTierFull, the only reader of `originDecisionMarker`: this chain's bar
+ * is the stored evidence_score alone (rc.3 §1.1).
  * The TTL of an active row is tierTtlDays(kind, horizon, type) under every level: with the horizon unknown that is
  * baseTtlDays(kind), exactly the pre-rc.2 number.
  */
 export function decideTier(input: DecideTierInput): TierDecision {
   const { memory } = input;
   if (input.isReplacementRow) return { status: "candidate", reason: "replacement" };
+  if (input.allowedTypes !== undefined && !input.allowedTypes.includes(memory.type)) return { status: "candidate", reason: "type_disabled" };
   if (input.autonomyLevel === "full") return decideTierFull(input);
   if (memory.type === "policy") return { status: "candidate", reason: "type", proposal: "activate_policy" };
   if (!memory.hasSignature && isGlobalScope(memory.scopeGlob)) return { status: "candidate", reason: "scope", proposal: "activate_global" };

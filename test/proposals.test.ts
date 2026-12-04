@@ -11,7 +11,7 @@ import type { Database as SqlJsDatabase } from "sql.js";
 import { DEFAULT_CONFIG, DEFAULT_TTL } from "../src/core/config";
 import { AuthorityViolationError } from "../src/core/errors";
 import { resolvePaths } from "../src/core/paths";
-import type { ProposalKind } from "../src/core/vocabulary";
+import type { MemoryType, ProposalKind } from "../src/core/vocabulary";
 import { ProposalRepository, type ProposalSupportRecord } from "../src/db/repositories/proposals";
 import { ProvenanceRepository } from "../src/db/repositories/provenance";
 import { TransitionRepository } from "../src/db/repositories/transitions";
@@ -410,6 +410,55 @@ describe("decideProposal", () => {
     expect(transitions.listForMemory(demotedTarget.id)).toHaveLength(1);
     expect(transitions.listForMemory(third.replacement.id)).toEqual([]);
   });
+
+  test("0.6.0-rc.4 §4.2: an auto_rule supersede supersedes the target but leaves a replacement of a disabled type a candidate (the human_row precedent)", () => {
+    const RULE_TYPES: readonly MemoryType[] = ["pitfall", "policy", "workflow"];
+    const now = isoPlus(T0, { hours: 1 });
+    const decisionRow = (summary: string, targetId: string): Partial<CreateMemoryInput> => ({
+      type: "decision",
+      knowledgeKind: "decision",
+      lifecycleTriggers: ["before_model"],
+      summary,
+      supersedesMemoryId: targetId,
+    });
+    const contest = (targetId: string, replacement: Partial<CreateMemoryInput>) => {
+      const row = memories.create(autoMemory(replacement));
+      const opened = openOrSupportProposal(db, { kind: "supersede", targetMemoryId: targetId, candidateMemoryId: row.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
+      return { replacement: row, proposalId: opened.proposalId! };
+    };
+
+    // Disabled type: the target leaves, the replacement stays exactly as it is (no transition, no TTL).
+    const target = memories.create(autoMemory({ summary: "Candidate target of a decision" }));
+    const disabled = contest(target.id, decisionRow("Decision replacement (type disabled)", target.id));
+    const result = decideProposal(db, { proposalId: disabled.proposalId, decidedBy: "auto_rule", accept: true, now, ttl: DEFAULT_TTL, allowedTypes: RULE_TYPES });
+    expect(result.effects).toEqual(["target:superseded", "replacement:left_candidate(type_disabled)"]);
+    expect(result.proposal).toMatchObject({ status: "accepted", decidedBy: "auto_rule" });
+    expect(memories.getById(target.id)).toMatchObject({ status: "superseded", statusReason: "auto_rule", supersededByMemoryId: disabled.replacement.id, contested: 0, openProposalId: null });
+    expect(memories.getById(disabled.replacement.id)).toMatchObject({ status: "candidate", authority: "auto", ttlExpiresAt: null, revalidateAfter: null });
+    expect(new TransitionRepository(db).listForMemory(disabled.replacement.id)).toEqual([]);
+
+    // The type in the list, or no list at all: today's activation (tierTtlDays → 30 d for a decision).
+    const allowedTarget = memories.create(autoMemory({ summary: "Candidate target of an allowed decision" }));
+    const allowed = contest(allowedTarget.id, decisionRow("Decision replacement (type allowed)", allowedTarget.id));
+    expect(decideProposal(db, { proposalId: allowed.proposalId, decidedBy: "auto_rule", accept: true, now, ttl: DEFAULT_TTL, allowedTypes: [...RULE_TYPES, "decision"] }).effects).toEqual(["target:superseded", "replacement:active"]);
+    expect(memories.getById(allowed.replacement.id)).toMatchObject({ status: "active", authority: "auto", ttlExpiresAt: isoPlus(now, { days: 30 }) });
+    const defaultTarget = memories.create(autoMemory({ summary: "Candidate target, no list given" }));
+    const byDefault = contest(defaultTarget.id, decisionRow("Decision replacement (no list)", defaultTarget.id));
+    expect(decideProposal(db, { proposalId: byDefault.proposalId, decidedBy: "auto_rule", accept: true, now, ttl: DEFAULT_TTL }).effects).toEqual(["target:superseded", "replacement:active"]);
+
+    // A human replacement is never type-checked: the human_row precedent answers first.
+    const humanTarget = memories.create(autoMemory({ summary: "Candidate target of a human decision" }));
+    const humanReplacement = memories.create(humanMemory({ type: "decision", status: "candidate", summary: "Human decision replacement", supersedesMemoryId: humanTarget.id }));
+    const humanContest = openOrSupportProposal(db, { kind: "supersede", targetMemoryId: humanTarget.id, candidateMemoryId: humanReplacement.id, rationale: "r", confidence: 0.8, createdBy: "extractor", now: T0 });
+    expect(decideProposal(db, { proposalId: humanContest.proposalId!, decidedBy: "auto_rule", accept: true, now, ttl: DEFAULT_TTL, allowedTypes: RULE_TYPES }).effects).toEqual(["target:superseded", "replacement:left_candidate(human_row)"]);
+    expect(memories.getById(humanReplacement.id)).toMatchObject({ status: "candidate", authority: "human" });
+
+    // A human decision is not the automatic path: the list does not bind it.
+    const reviewedTarget = memories.create(autoMemory({ summary: "Candidate target decided by a human" }));
+    const reviewed = contest(reviewedTarget.id, decisionRow("Decision replacement accepted by a human", reviewedTarget.id));
+    expect(decideProposal(db, { proposalId: reviewed.proposalId, decidedBy: "human", accept: true, now, ttl: DEFAULT_TTL, allowedTypes: RULE_TYPES }).effects).toEqual(["target:superseded", "replacement:active"]);
+    expect(memories.getById(reviewed.replacement.id)).toMatchObject({ status: "active", authority: "human", ttlExpiresAt: null });
+  });
 });
 
 describe("evaluateAutoDemotion", () => {
@@ -577,6 +626,21 @@ describe("evaluateAutoDemotion", () => {
     expect(evaluateAutoDemotion(db, { proposalId: staleClaim.id, now: later, ttl: DEFAULT_TTL })).toMatchObject({ applied: true, reason: "accepted" });
     expect(memories.getById(target.id)?.status).toBe("stale");
     expect(memories.getById(declined.id)?.status).toBe("candidate");
+  });
+
+  test("0.6.0-rc.4 §4.2: allowedTypes reaches decideProposal — the two-session rule supersedes the target and leaves a disabled-type replacement a candidate", () => {
+    const target = activeAuto("Rule row replaced by a decision", { id: "ep-o-type" });
+    const replacement = memories.create(autoMemory({ type: "decision", knowledgeKind: "decision", lifecycleTriggers: ["before_model"], summary: "Decision replacement of a rule row", supersedesMemoryId: target.id }));
+    const later = isoPlus(T0, { hours: 2 });
+    const contest = twoSessionSupersede(target.id, replacement.id, ["ep-type-1", "ep-type-2"], later);
+
+    const result = evaluateAutoDemotion(db, { proposalId: contest, now: later, ttl: DEFAULT_TTL, allowedTypes: ["pitfall", "policy", "workflow"] });
+    expect(result).toMatchObject({ applied: true, reason: "accepted" });
+    expect(result.decision?.effects).toEqual(["target:superseded", "replacement:left_candidate(type_disabled)"]);
+    expect(memories.getById(target.id)).toMatchObject({ status: "superseded", supersededByMemoryId: replacement.id });
+    expect(memories.getById(replacement.id)).toMatchObject({ status: "candidate", authority: "auto", ttlExpiresAt: null });
+    expect(new TransitionRepository(db).listForMemory(replacement.id)).toEqual([]);
+    expect(proposals.getById(contest)).toMatchObject({ status: "accepted", decidedBy: "auto_rule", decisionNote: "auto demotion: 2 sessions" });
   });
 });
 
