@@ -370,7 +370,9 @@ is unaffected because the managers differ.
 New key `extraction.auto_activate_types: MemoryType[]`, default all five (`pitfall`, `workflow`, `policy`,
 `architecture_constraint`, `decision`); `mergeConfig` gains `pickEnumList`: unknown names are dropped, an empty list is
 allowed and means nothing auto-activates, and an override that reduces to nothing but unknown names falls back to the
-default (a typo must not switch rc.2's core promise off silently; `hm doctor` notes an effective empty list).
+default (a typo must not switch rc.2's core promise off silently; `hm doctor` notes an effective empty list — and, amended at
+implementation, warns when the file's list names unknown types: the dropped names and the effective list for a partial
+typo, "the default (all five) is in effect" for a list of only unknown names, since both quiet failure modes are typos).
 `DecideTierInput.allowedTypes` is optional (default all five, so existing tests build the input unchanged) and is checked
 in `decideTier` right after the replacement check, under every level: a disabled type returns
 `candidate(reason: "type_disabled")`, so under `standard` / `shadow` / `off` no `activate_policy` / `activate_global`

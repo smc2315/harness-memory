@@ -373,8 +373,26 @@ describe("hm doctor", () => {
       "autonomy_level standard → full",
       'extraction.auto_activate_types → ["pitfall","policy","workflow"] (auto-memory detected)',
       "schema v9 → v24",
-      "hook registration differs (1 events)",
+      "hook registration differs (1 event)",
     ]);
+  });
+
+  test("install.version: the rc.3 → rc.4 upgrade with a complete config, no auto-memory and a current schema warns with an empty detail — no blank detail line, the next line is install.settings (final review CLI-6)", async () => {
+    seedPreviousInstall("0.6.0-rc.3");
+    writeFileSync(project.paths.config, `${JSON.stringify({ schema: "config.v1", autonomy_level: "full", extraction: { provider: "auto", auto_activate_types: ["pitfall", "policy", "workflow"] } }, null, 2)}\n`, "utf8");
+    await seedDatabase();
+    const result = await runHm(project, ["doctor", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(result.code).toBe(0);
+    const check = checkOf(result.json<DoctorReport>(), "install.version");
+    expect(check).toMatchObject({ status: "warn", summary: "installed 0.6.0-rc.3, running 0.6.0-rc.4: run `hm install --host claude`" });
+    expect(check.detail).toEqual([]);
+    const text = await runHm(project, ["doctor"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(text.code).toBe(0);
+    const lines = text.stdout.split("\n");
+    const at = lines.findIndex((line) => line.includes("WARN  install.version"));
+    expect(at).toBeGreaterThan(-1);
+    expect(lines[at]).toContain("run `hm install --host claude`");
+    expect(lines[at + 1]).toContain("install.settings");
   });
 
   test("install.version: meta.installed_version beats the manifest; a newer recorded install warns with its own text; equal is ok", async () => {
@@ -407,19 +425,39 @@ describe("hm doctor", () => {
     expect(unknownRunning.json<DoctorReport>().checks.some((check) => check.id === "install.version")).toBe(false);
   });
 
-  test("config.auto_activate_types warns only when the effective allow-list is empty", async () => {
+  test("config.auto_activate_types warns when the effective allow-list is empty and when the file names unknown types (a dropped name, or only unknown names with the default in effect)", async () => {
     await install();
     const fresh = await runHm(project, ["doctor", "--json"], AT_NOW);
     expect(fresh.json<DoctorReport>().checks.some((check) => check.id === "config.auto_activate_types")).toBe(false);
     const config = JSON.parse(readFileSync(project.paths.config, "utf8")) as Record<string, unknown>;
     const extraction = (config.extraction ?? {}) as Record<string, unknown>;
-    writeFileSync(project.paths.config, `${JSON.stringify({ ...config, extraction: { ...extraction, auto_activate_types: [] } }, null, 2)}\n`);
+    const withList = (list: unknown) => writeFileSync(project.paths.config, `${JSON.stringify({ ...config, extraction: { ...extraction, auto_activate_types: list } }, null, 2)}\n`);
+    withList([]);
     const empty = await runHm(project, ["doctor", "--json"], AT_NOW);
     expect(empty.code).toBe(0);
     expect(checkOf(empty.json<DoctorReport>(), "config.auto_activate_types")).toEqual({ id: "config.auto_activate_types", status: "warn", summary: "extraction.auto_activate_types is empty — nothing auto-activates" });
-    // Unknown names fall back to the default list (pickEnumList), so a typo is not "empty".
-    writeFileSync(project.paths.config, `${JSON.stringify({ ...config, extraction: { ...extraction, auto_activate_types: ["bogus"] } }, null, 2)}\n`);
+    // Only unknown names fall back to the default list (pickEnumList): the file says one thing, every type auto-activates — say so (final review LIFE-1 / CLI-4).
+    withList(["bogus"]);
     const typo = await runHm(project, ["doctor", "--json"], AT_NOW);
-    expect(typo.json<DoctorReport>().checks.some((check) => check.id === "config.auto_activate_types")).toBe(false);
+    expect(typo.code).toBe(0);
+    expect(checkOf(typo.json<DoctorReport>(), "config.auto_activate_types")).toEqual({
+      id: "config.auto_activate_types",
+      status: "warn",
+      summary: "extraction.auto_activate_types: only unknown names (bogus): the default (all five) is in effect",
+    });
+    // A partial typo silently loses one type: the dropped names and the list in effect are named.
+    withList(["pitfall", "policy", "workflw"]);
+    const partial = await runHm(project, ["doctor", "--json"], AT_NOW);
+    expect(checkOf(partial.json<DoctorReport>(), "config.auto_activate_types")).toEqual({
+      id: "config.auto_activate_types",
+      status: "warn",
+      summary: "extraction.auto_activate_types: unknown names dropped (workflw); effective list pitfall, policy",
+    });
+    const text = await runHm(project, ["doctor"], AT_NOW);
+    expect(text.stdout).toContain("WARN  config.auto_activate_types");
+    expect(text.stdout).toContain("unknown names dropped (workflw); effective list pitfall, policy");
+    // A correct explicit list, and a non-array value (the loader's default applies, nothing was dropped): no check.
+    withList(["pitfall", "policy"]);
+    expect((await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>().checks.some((check) => check.id === "config.auto_activate_types")).toBe(false);
   });
 });

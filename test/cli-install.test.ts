@@ -602,6 +602,31 @@ describe("hm install: extraction.auto_activate_types default (design §4.2)", ()
     expect(readFileSync(project.paths.config, "utf8")).toBe(afterFirst);
   });
 
+  test("(e') an `extraction` that is not an object is replaced by the patch, not spread into (deferred T15 F1: `[\"x\"]` used to come back as `{\"0\":\"x\",…}`)", async () => {
+    mkdirSync(project.paths.dir, { recursive: true });
+    writeFileSync(project.paths.config, `${JSON.stringify({ schema: "config.v1", extraction: ["x"] }, null, 2)}\n`, "utf8");
+    seedAutoMemory(project);
+    const result = await runHm(project, [...INSTALL_ARGS, "--json"]);
+    expect(result.code).toBe(0);
+    expect(result.json<InstallReport>().config.created).toBe(false);
+    expect(result.json<InstallReport>().auto_activate_types_defaulted).toEqual(AUTO_MEMORY_LIST);
+    expect(readJson<{ extraction: Record<string, unknown> }>(project.paths.config).extraction).toEqual({ auto_activate_types: AUTO_MEMORY_LIST });
+    expect(loadConfig(project.paths.config).extraction.auto_activate_types).toEqual(AUTO_MEMORY_LIST);
+  });
+
+  test("(g) a malformed config.json counts as missing: the file is recreated from the defaults with the list (deferred T15 F2)", async () => {
+    mkdirSync(project.paths.dir, { recursive: true });
+    writeFileSync(project.paths.config, "{", "utf8");
+    seedAutoMemory(project);
+    const result = await runHm(project, [...INSTALL_ARGS, "--json"]);
+    expect(result.code).toBe(0);
+    const report = result.json<InstallReport>();
+    expect(report.config.created).toBe(true);
+    expect(report.auto_activate_types_defaulted).toEqual(AUTO_MEMORY_LIST);
+    expect(readJson<{ extraction: { auto_activate_types: string[] } }>(project.paths.config).extraction.auto_activate_types).toEqual(AUTO_MEMORY_LIST);
+    expect(loadConfig(project.paths.config).extraction.auto_activate_types).toEqual(AUTO_MEMORY_LIST);
+  });
+
   test("(f) a memory/ directory without its MEMORY.md index is reported for the import hint but does not default the list", async () => {
     const dir = seedAutoMemory(project, false);
     const result = await runHm(project, [...INSTALL_ARGS, "--json"]);

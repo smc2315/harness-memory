@@ -56,6 +56,7 @@ import {
   type HookCommandSpec,
   type HookForm,
   type HookShell,
+  type SettingsFile,
 } from "../lib/settings";
 import { CLI_LOCK_WAIT_MS, createCliStore, EXIT_USAGE } from "../lib/store";
 import { compareSemver, parseSemver } from "../lib/version";
@@ -148,17 +149,23 @@ function defaultRunNpm(args: readonly string[], cwd: string): NpmRunResult {
   }
 }
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
 /** The parsed `config.json` when it holds a JSON object; null when the file is missing, malformed or not an object. */
-function readConfigRecord(file: string): Record<string, unknown> | null {
+export function readConfigRecord(file: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 
-/** Writes defaults when missing; merges `patch` into the existing file otherwise (unknown keys are kept). */
+/**
+ * Writes defaults when missing; merges `patch` into the existing file otherwise (unknown keys are kept). A patch spreads
+ * one level into a plain object only: an `extraction` that is an array or a string is replaced, never spread into
+ * (`["x"]` used to come back as `{"0":"x", …}`).
+ */
 export function ensureConfigFile(paths: HarnessPaths, patch: Record<string, unknown> | null): { created: boolean; config: HarnessConfig } {
   const existing = readConfigRecord(paths.config);
   const created = existing === null;
@@ -166,7 +173,7 @@ export function ensureConfigFile(paths: HarnessPaths, patch: Record<string, unkn
   if (patch !== null) {
     for (const [key, value] of Object.entries(patch)) {
       const current = next[key];
-      next[key] = typeof current === "object" && current !== null && typeof value === "object" && value !== null ? { ...(current as object), ...(value as object) } : value;
+      next[key] = isPlainObject(current) && isPlainObject(value) ? { ...current, ...value } : value;
     }
   }
   if (created || patch !== null) {
@@ -254,12 +261,16 @@ export function pendingInstallChanges(
   if (allowList !== null) lines.push(`extraction.auto_activate_types → ${JSON.stringify(allowList)} (auto-memory detected)`);
   if (db.migrationNeeded) lines.push(`schema v${String(db.userVersion ?? "?")} → v${String(TARGET_USER_VERSION)}`);
   if (manifest !== null) {
+    let settings: SettingsFile["settings"] | null = null;
     try {
-      const diff = compareRegistration(manifest, listHarnessHooks(readSettingsFile(manifest.settings_file).settings));
-      const differing = new Set([...diff.missing, ...diff.mismatched, ...diff.duplicates]).size;
-      if (differing > 0) lines.push(`hook registration differs (${String(differing)} events)`);
+      settings = readSettingsFile(manifest.settings_file).settings;
     } catch {
-      // an unparsable settings file is `install.settings`'s finding, not this list's
+      // a settings file that cannot be read or parsed is install.settings's finding (readSettingsFacts reports it FAIL in the same doctor run), not this list's
+    }
+    if (settings !== null) {
+      const diff = compareRegistration(manifest, listHarnessHooks(settings));
+      const differing = new Set([...diff.missing, ...diff.mismatched, ...diff.duplicates]).size;
+      if (differing > 0) lines.push(`hook registration differs (${pluralize(differing, "event")})`);
     }
   }
   return lines;

@@ -4,6 +4,8 @@
  * Counts come from the database (the source of truth; the snapshot may lag), freshness from the
  * snapshot's recorded `source` stat, p95 from `logs/hooks.log` pre-tool calls. `recall N episodes` (A′ recall
  * layer: summarized episodes the prompt hook can recall) appears once there is at least one.
+ * `| upgrade: run hm install` is appended when the recorded install (`meta.installed_version`, else the manifest's
+ * version) is older than this build; `--json` adds `version: { running, manifest, installed }` (0.6.0-rc.4 §6.1).
  */
 
 import { EXIT_CODES } from "../../core/errors";

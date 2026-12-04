@@ -2,7 +2,9 @@
  * `hm doctor [--fix] [--host-debug <path>] [--self-test]` (spec §9.4 observability list, §8.7):
  * manifest vs registered hooks, node path, last call per event and p95 from hooks.log, queue depth,
  * last extraction run, probe result, lock state (+ stale owner), quick_check, user_version,
- * db_generation vs snapshot, unreachable memories, Git Bash on Windows, `not_logged_in` guidance,
+ * db_generation vs snapshot, installed vs running version (`install.version`, 0.6.0-rc.4 §6.1: warn with the lines
+ * `hm install` would change), an empty or typo-carrying `extraction.auto_activate_types` (`config.auto_activate_types`),
+ * unreachable memories, Git Bash on Windows, `not_logged_in` guidance,
  * the worker's `waiting=<reason>`, hook-side touch/pid files, the git footprint (`.harness-memory/.gitignore`
  * present and nothing under the directory tracked, the settings file excluded); `--host-debug` greps the
  * host's debug log for `finished with status N`. `--fix` rewrites the node/hook-script path in the settings
@@ -13,6 +15,7 @@ import { existsSync, readFileSync } from "node:fs";
 
 import { EXIT_CODES } from "../../core/errors";
 import { HARNESS_DIR_NAME, TARGET_USER_VERSION, unixSocketPathTooLong } from "../../core/paths";
+import { MEMORY_TYPES } from "../../core/vocabulary";
 import type { CommandContext } from "../context";
 import { flagBoolean, flagString, type OptionSpecs } from "../lib/args";
 import {
@@ -36,7 +39,7 @@ import { runHookSelfTest, type SelfTestResult } from "../lib/selftest";
 import { findGitBash, HOOK_REGISTRATIONS, listHarnessHooks, mergeHarnessHooks, readSettingsFile, writeSettingsFile, type HarnessHookEntry, type HookCommandSpec } from "../lib/settings";
 import { CLI_LOCK_WAIT_MS, createCliStore } from "../lib/store";
 import { versionDrift } from "../lib/version";
-import { compareRegistration, pendingInstallChanges } from "./install";
+import { compareRegistration, pendingInstallChanges, readConfigRecord } from "./install";
 
 export const doctorOptions: OptionSpecs = {
   fix: { type: "boolean", description: "Rewrite the node/hook-script path in the settings file and rebuild the snapshot" },
@@ -222,9 +225,24 @@ export function buildChecks(ctx: CommandContext, facts: Facts, hostDebug: string
     }
   }
 
-  // config (design §4.2): an effective empty allow-list switches automatic activation off entirely — say so
-  if (ctx.config.extraction.auto_activate_types.length === 0) {
+  // config (design §4.2): an effective empty allow-list switches automatic activation off entirely — say so. A name the
+  // loader dropped (pickEnumList: unknown names are dropped, only unknown names fall back to the default) changes the
+  // list in effect silently otherwise, so the raw file list is compared with MEMORY_TYPES and the difference is named.
+  const effectiveTypes = ctx.config.extraction.auto_activate_types;
+  const rawExtraction = readConfigRecord(ctx.paths.config)?.extraction;
+  const rawTypes = typeof rawExtraction === "object" && rawExtraction !== null && !Array.isArray(rawExtraction) ? (rawExtraction as Record<string, unknown>).auto_activate_types : undefined;
+  const unknownTypes = Array.isArray(rawTypes) ? rawTypes.filter((name) => typeof name !== "string" || !(MEMORY_TYPES as readonly string[]).includes(name)).map(String) : [];
+  if (effectiveTypes.length === 0) {
     checks.push({ id: "config.auto_activate_types", status: "warn", summary: "extraction.auto_activate_types is empty — nothing auto-activates" });
+  } else if (unknownTypes.length > 0) {
+    const anyKnown = Array.isArray(rawTypes) && rawTypes.some((name) => typeof name === "string" && (MEMORY_TYPES as readonly string[]).includes(name));
+    checks.push({
+      id: "config.auto_activate_types",
+      status: "warn",
+      summary: anyKnown
+        ? `extraction.auto_activate_types: unknown names dropped (${unknownTypes.join(", ")}); effective list ${effectiveTypes.join(", ")}`
+        : `extraction.auto_activate_types: only unknown names (${unknownTypes.join(", ")}): the default (all five) is in effect`,
+    });
   }
 
   // hooks log
