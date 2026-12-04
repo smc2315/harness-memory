@@ -204,8 +204,9 @@ function closeActivationProposals(repository: MemoryRepository, proposals: Propo
  * The decideTier input the sweep builds from a stored row: the sweep's own budget on every cap (never the extraction
  * day caps), `originDecisionMarker` from the row's origin provenance (0.6.0-rc.3 §1.1: a decision-born rule row at
  * evidence_score 0 passes the evidence step without being rewritten), never a replacement row (a contested
- * replacement is judged on its own merits, §2.1 rule 5), and the stored text scanned again — the validator rejected
- * unsafe facts when the row was written, but legacy / imported text never passed it.
+ * replacement is judged on its own merits, §2.1 rule 5), the allow-list (0.6.0-rc.4 §4.2,
+ * `extraction.auto_activate_types`, which `passesTier` therefore follows), and the stored text scanned again — the
+ * validator rejected unsafe facts when the row was written, but legacy / imported text never passed it.
  */
 function sweepTierInput(memory: MemoryRecord, provenance: ProvenanceRepository, remaining: number, now: string, config: HarnessConfig): DecideTierInput {
   return {
@@ -224,6 +225,7 @@ function sweepTierInput(memory: MemoryRecord, provenance: ProvenanceRepository, 
     capsRemaining: { episode: remaining, day: remaining },
     knowledgeCapsRemaining: { day: remaining },
     autonomyLevel: "full",
+    allowedTypes: config.extraction.auto_activate_types,
     knowledgeKind: memory.knowledgeKind,
     isReplacementRow: false,
     scanSafe: scanMemoryContent(memory.summary, memory.details).safe,
@@ -315,6 +317,10 @@ function byAge(left: { createdAt: string; id: string }, right: { createdAt: stri
  *    stores the decision's TTL / revalidate with validation_count = evidence_count − 1 and closes the row's open
  *    activate_* proposals as expired(full_autonomy).
  *
+ * Every phase honours `extraction.auto_activate_types` (0.6.0-rc.4 §4.2): a disabled type fails rule 5 in phase 1, is
+ * left a candidate by phase 2's decideProposal (`replacement:left_candidate(type_disabled)`), and is skipped by
+ * phase 3; the daily caps are untouched — sweep activations still consume neither.
+ *
  * Human rows are never selected or superseded; `standard`, `shadow` and `off` leave this step out entirely.
  */
 function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: HarnessConfig, now: string, report: DreamReport): boolean {
@@ -334,7 +340,14 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
       const check = checkSupersedeResolution(db, proposal.id, { passesTier });
       if (!check.ok) return null;
       if (check.needsTierDecision && !passesTier(check.candidate)) return null;
-      const result = applySupersedeResolution(db, { proposalId: proposal.id, now, transitionReason: FULL_SWEEP_TRANSITION_REASON, source: "sweep", ttl: config.ttl });
+      const result = applySupersedeResolution(db, {
+        proposalId: proposal.id,
+        now,
+        transitionReason: FULL_SWEEP_TRANSITION_REASON,
+        source: "sweep",
+        ttl: config.ttl,
+        allowedTypes: config.extraction.auto_activate_types,
+      });
       if (result.replacementActivated) {
         const activated = repository.getById(result.replacementId) ?? check.candidate;
         writeActivationAudit(db, activated, result.proposalsClosed, { proposalId: proposal.id, superseded: result.superseded }, now);
@@ -361,7 +374,7 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
     if (target === null || target.authority !== "auto" || target.status !== "active") continue;
     const outcome = inSavepoint(db, `sp_sweep_demote_${String(index)}`, () => {
       proposals.recomputeDerived(proposal.id);
-      const demotion = evaluateAutoDemotion(db, { proposalId: proposal.id, now, transitionReason: FULL_SWEEP_TRANSITION_REASON, ttl: config.ttl });
+      const demotion = evaluateAutoDemotion(db, { proposalId: proposal.id, now, transitionReason: FULL_SWEEP_TRANSITION_REASON, ttl: config.ttl, allowedTypes: config.extraction.auto_activate_types });
       const replacementId = proposal.candidateMemoryId;
       const activated = demotion.applied && replacementId !== null && demotion.decision?.effects.includes("replacement:active") === true;
       let closed: string[] = [];

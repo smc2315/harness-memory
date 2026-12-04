@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import type { Database as SqlJsDatabase } from "sql.js";
 
 import { memoryTableRow } from "../src/cli/lib/memory-render";
-import { DEFAULT_CONFIG, DEFAULT_TTL } from "../src/core/config";
+import { DEFAULT_CONFIG, DEFAULT_TTL, type HarnessConfig } from "../src/core/config";
 import type { EpisodeDescriptor } from "../src/core/episode-types";
 import type { ExtractionFact } from "../src/core/extraction-types";
 import type { LedgerLine } from "../src/core/ledger-types";
@@ -373,6 +373,27 @@ describe("(f') standard: propose_supersede needs two sessions to replace an auto
     expect(two.op.report.outcomes[0]?.detail).toContain("auto_demotion:target:superseded|replacement:active");
     expect(new ProposalRepository(db).listOpen({ kind: "stale", targetId: target.id })).toEqual([]);
     expectReplaced(target, replacement, proposal.id, later);
+  });
+
+  test("0.6.0-rc.4 §4.2 (extraction.auto_activate_types): the two-session rule at extraction supersedes the target but leaves a disabled-type replacement a candidate", () => {
+    const target = memories.create(contestTarget());
+    const { proposal, replacement } = firstSession(target);
+
+    const later = isoPlus(REPLAY_NOW, { hours: 1 });
+    const two = applyRun(db, {
+      descriptor: descriptorFromLines(s02, { sessionId: "session-type", turnKey: "p2t" }),
+      lines: s02,
+      output: outputFixture([supersedeFact(target.id)]),
+      now: later,
+      config: { ...STANDARD, extraction: { ...STANDARD.extraction, auto_activate_types: ["policy", "workflow", "architecture_constraint", "decision"] } },
+    });
+    expect(two.op.report.reinforced).toEqual([replacement.id]);
+    expect(two.op.report.outcomes[0]?.detail).toContain("auto_demotion:target:superseded|replacement:left_candidate(type_disabled)");
+    expect(two.op.report.activated).toEqual([]);
+    expect(memories.getById(target.id)).toMatchObject({ status: "superseded", supersededByMemoryId: replacement.id });
+    expect(memories.getById(replacement.id)).toMatchObject({ status: "candidate", authority: "auto", ttlExpiresAt: null });
+    expect(new TransitionRepository(db).listForMemory(replacement.id)).toEqual([]);
+    expect(new ProposalRepository(db).getById(proposal.id)).toMatchObject({ status: "accepted", decidedBy: "auto_rule", supportSessions: 2 });
   });
 
   test("reinforcing the proposed replacement row from a second session has the same effect", () => {
@@ -2835,5 +2856,64 @@ describe("A′ remember-as-human: a create of a remember turn citing the remembe
     expect(result.op.report.remembered).toEqual([ruleId]);
     // No signature → advise, however strong the wording; the user can raise it with hm memory:enforce.
     expect(memories.getById(ruleId)).toMatchObject({ authority: "human", status: "active", statusReason: "remember", enforcement: "advise", scopeGlob: "**/*" });
+  });
+});
+
+describe("extraction.auto_activate_types (0.6.0-rc.4 §4.2): a disabled type stays candidate(type_disabled) through reconcile under every level", () => {
+  const withoutPitfall = (level: HarnessConfig["autonomy_level"]): HarnessConfig => ({
+    ...DEFAULT_CONFIG,
+    autonomy_level: level,
+    extraction: { ...DEFAULT_CONFIG.extraction, auto_activate_types: ["policy", "workflow", "architecture_constraint", "decision"] },
+  });
+
+  test("full: the s01 pitfall that activates under the default list is created as a candidate with no activation and no proposal", () => {
+    const descriptor = descriptorFromLines(s01);
+    const result = applyRun(db, { descriptor, lines: s01, output: outputFixture([factFixture()]), config: withoutPitfall("full") });
+    const id = result.op.report.created[0]!;
+    expect(result.op.report.activated).toEqual([]);
+    expect(result.op.report.proposals).toEqual([]);
+    expect(result.op.report.outcomes[0]).toMatchObject({ outcome: "created", memory_id: id });
+    expect(result.op.report.outcomes[0]?.detail).toContain("tier=candidate:type_disabled");
+    expect(memories.getById(id)).toMatchObject({ type: "pitfall", status: "candidate", authority: "auto", ttlExpiresAt: null });
+    expect(new TransitionRepository(db).listForMemory(id)).toEqual([]);
+    expect(new ProposalRepository(db).countOpen()).toBe(0);
+  });
+
+  test("standard: a disabled policy opens no activate_policy proposal (disabled, not parked for review)", () => {
+    const config: HarnessConfig = { ...STANDARD, extraction: { ...STANDARD.extraction, auto_activate_types: ["pitfall", "workflow"] } };
+    const descriptor = descriptorFromLines(s01, { sessionId: "session-type-std", turnKey: "p1t" });
+    const result = applyRun(db, { descriptor, lines: s01, output: outputFixture([factFixture({ type: "policy", knowledge_kind: "convention" })]), config });
+    const id = result.op.report.created[0]!;
+    expect(result.op.report.activated).toEqual([]);
+    expect(result.op.report.proposals).toEqual([]);
+    expect(result.op.report.outcomes[0]?.detail).toContain("tier=candidate:type_disabled");
+    expect(memories.getById(id)).toMatchObject({ type: "policy", status: "candidate", authority: "auto" });
+    expect(new ProposalRepository(db).listOpen({ targetId: id })).toEqual([]);
+  });
+
+  test("off then shadow: the disabled type is type_disabled (not autonomy) and the shadow dry run writes no auto_activation_shadow row", () => {
+    // The two-run shape of "autonomy off keeps rows candidate; shadow writes an audit entry", with the pitfall type disabled.
+    const descriptor = descriptorFromLines(s01);
+    const fact = factFixture({ evidence_refs: ["e1"] });
+    const off = applyRun(db, { descriptor, lines: s01, output: outputFixture([fact]), config: withoutPitfall("off") });
+    const offId = off.op.report.created[0]!;
+    expect(memories.getById(offId)?.status).toBe("candidate");
+    expect(off.op.report.outcomes[0]?.detail).toContain("tier=candidate:type_disabled");
+    expect(off.op.report.outcomes[0]?.detail).not.toContain("tier=candidate:autonomy");
+
+    const shadowDescriptor = descriptorFromLines(s01, { sessionId: "session-shadow-type", turnKey: "p1st" });
+    const shadow = applyRun(db, {
+      descriptor: shadowDescriptor,
+      lines: s01,
+      output: outputFixture([{ ...fact, summary: "Prefer pnpm test over npm test here; npm has no test script in this repository." }]),
+      config: withoutPitfall("shadow"),
+      now: isoPlus(REPLAY_NOW, { hours: 1 }),
+    });
+    expect(shadow.op.report.created).toEqual([]);
+    expect(shadow.op.report.reinforced).toEqual([offId]);
+    expect(shadow.op.report.activated).toEqual([]);
+    expect(shadow.op.report.outcomes[0]?.detail).toContain("tier=candidate:type_disabled");
+    expect(memories.getById(offId)).toMatchObject({ status: "candidate", evidenceScore: 2, distinctSessionCount: 2 });
+    expect(selectAll(db, "SELECT event_type FROM audit_log WHERE event_type = 'auto_activation_shadow'")).toEqual([]);
   });
 });

@@ -445,6 +445,90 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
       (row) => JSON.parse(String(row.details_json)) as Record<string, unknown>
     );
 
+  describe("0.6.0-rc.4 §4.2: extraction.auto_activate_types bounds every sweep phase", () => {
+    const RULES_ONLY: HarnessConfig = { ...FULL, extraction: { ...FULL.extraction, auto_activate_types: ["pitfall", "policy", "workflow"] } };
+    /** A decision candidate that passes decideTier under the default list (session_start / before_model triggers, confidence 0.8). */
+    const knowledgeRow = (summary: string, extra: Partial<CreateMemoryInput> = {}): Partial<CreateMemoryInput> => ({
+      type: "decision",
+      knowledgeKind: "decision",
+      summary,
+      scopeGlob: "**/*",
+      lifecycleTriggers: ["session_start", "before_model"],
+      relevantTools: null,
+      triggerSignature: null,
+      confidence: 0.8,
+      ...extra,
+    });
+
+    test("phase 3 skips a disabled-type candidate (no transition, no audit row, no unit spent); the default list activates it as rc.3 did", async () => {
+      const now = isoPlus(T0, { days: 1 });
+      const decision = memories.create(autoMemory(knowledgeRow(nextSummary(), bornAt(0))));
+      const pitfall = sweepCandidate(bornAt(1));
+
+      const result = await dream(now, { config: { ...RULES_ONLY, dream: { ...RULES_ONLY.dream, full_sweep_per_run: 1 } } });
+      // Oldest first: the decision is judged first, costs nothing, and the single unit still reaches the pitfall.
+      expect(result.report.sweptActivated).toEqual([pitfall.id]);
+      expect(result.report.sweptErrors).toEqual([]);
+      expect(memories.getById(decision.id)).toMatchObject({ status: "candidate", authority: "auto", ttlExpiresAt: null });
+      expect(new TransitionRepository(db).listForMemory(decision.id)).toEqual([]);
+      expect(selectAll(db, "SELECT event_type FROM audit_log WHERE event_type = 'full_sweep_activation'")).toHaveLength(1);
+
+      const byDefault = await dream(isoPlus(now, { hours: 6 }), { config: FULL });
+      expect(byDefault.report.sweptActivated).toEqual([decision.id]);
+      expect(memories.getById(decision.id)).toMatchObject({ status: "active", ttlExpiresAt: isoPlus(now, { days: 30, hours: 6 }) });
+    });
+
+    test("phase 1 leaves a contest whose replacement is a disabled type open (passesTier follows the list); under the default list the same contest resolves", async () => {
+      const now = isoPlus(T0, { days: 1 });
+      const target = memories.create(autoMemory(knowledgeRow(nextSummary(), bornAt(0))));
+      const { candidate: replacement, proposalId } = contest(target.id, knowledgeRow(nextSummary(), bornAt(1)));
+
+      const result = await dream(now, { config: RULES_ONLY });
+      expect(result.report).toMatchObject({ sweptActivated: [], sweptSuperseded: [], sweptProposalsClosed: [], sweptErrors: [], errors: [] });
+      expect(new ProposalRepository(db).getById(proposalId)).toMatchObject({ status: "open" });
+      expect(memories.getById(target.id)).toMatchObject({ status: "candidate", contested: 1, openProposalId: proposalId });
+      expect(memories.getById(replacement.id)).toMatchObject({ status: "candidate", ttlExpiresAt: null });
+      expect(new TransitionRepository(db).listForMemory(target.id)).toEqual([]);
+      expect(supersedeAudits()).toEqual([]);
+
+      const resolved = await dream(isoPlus(now, { hours: 6 }), { config: FULL });
+      expect(resolved.report.sweptSuperseded).toEqual([target.id]);
+      expect(resolved.report.sweptActivated).toEqual([replacement.id]);
+      expect(memories.getById(target.id)).toMatchObject({ status: "superseded", supersededByMemoryId: replacement.id });
+      expect(memories.getById(replacement.id)?.status).toBe("active");
+    });
+
+    test("phase 2's two-session rule supersedes the active target but leaves a disabled-type replacement a candidate, with no activation bookkeeping", async () => {
+      const now = isoPlus(T0, { days: 1 });
+      // One resumed session, two claims five hours apart: two 4-hour blocks, so support_sessions = 2 (§2.3).
+      insertEpisode(db, { id: "ep-type-a", session_id: "s-resumed", started_at: T0 }, T0);
+      insertEpisode(db, { id: "ep-type-b", session_id: "s-resumed", started_at: isoPlus(T0, { hours: 5 }) }, T0);
+      const target = memories.create(autoMemory({ status: "active", knowledgeKind: "convention", summary: nextSummary(), scopeGlob: "src/**" }));
+      const { candidate: replacement, proposalId } = contest(target.id, knowledgeRow(nextSummary(), bornAt(1)), { support: { episodeId: "ep-type-a", sessionId: "s-resumed" } });
+      openOrSupportProposal(db, {
+        kind: "supersede",
+        targetMemoryId: target.id,
+        candidateMemoryId: replacement.id,
+        rationale: "supersede: newer claim",
+        confidence: 0.8,
+        createdBy: "extractor",
+        now: isoPlus(T0, { hours: 5 }),
+        support: { episodeId: "ep-type-b", sessionId: "s-resumed", confidence: 0.8 },
+      });
+
+      const result = await dream(now, { config: RULES_ONLY });
+      expect(result.report.sweptSuperseded).toEqual([target.id]);
+      expect(result.report.sweptActivated).toEqual([]);
+      expect(result.report.sweptErrors).toEqual([]);
+      expect(memories.getById(target.id)).toMatchObject({ status: "superseded", supersededByMemoryId: replacement.id });
+      expect(memories.getById(replacement.id)).toMatchObject({ status: "candidate", authority: "auto", ttlExpiresAt: null });
+      expect(new TransitionRepository(db).listForMemory(replacement.id)).toEqual([]);
+      expect(new ProposalRepository(db).getById(proposalId)).toMatchObject({ status: "accepted", decidedBy: "auto_rule", supportSessions: 2, decisionNote: "auto demotion: 2 sessions" });
+      // No replacement activation → no full_sweep_activation audit row.
+      expect(selectAll(db, "SELECT event_type FROM audit_log WHERE event_type = 'full_sweep_activation'")).toEqual([]);
+    });
+  });
+
   test("0.6.0-rc.3 §2.2: a contest against a never-shown candidate resolves on one support; a supersedes_memory_id-only pair stays parked", async () => {
     const now = isoPlus(T0, { days: 1 });
     // rc.2 parking kept: a replacement that only names a live row (no proposal) waits for the candidate expiry or a new extraction.

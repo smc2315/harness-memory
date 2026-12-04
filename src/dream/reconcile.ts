@@ -1121,7 +1121,7 @@ function supportProposal(state: RunState, normalized: NormalizedFact, target: Me
   });
   if (opened.proposalId === null) return null;
   state.proposalIds.push(opened.proposalId);
-  const demotion = evaluateAutoDemotion(state.db, { proposalId: opened.proposalId, now: state.ctx.now, runId: state.runId, ttl: state.ctx.config.ttl });
+  const demotion = evaluateAutoDemotion(state.db, { proposalId: opened.proposalId, now: state.ctx.now, runId: state.runId, ttl: state.ctx.config.ttl, allowedTypes: state.ctx.config.extraction.auto_activate_types });
   const detail = demotion.applied ? `auto_demotion:${demotion.decision?.effects.join("|") ?? ""}` : `support=${String(opened.supportCount)}/${String(opened.supportSessions)} (${demotion.reason})`;
   return { proposalId: opened.proposalId, detail };
 }
@@ -1316,6 +1316,8 @@ function tierInputFor(state: RunState, memory: MemoryRecord, isReplacementRow: b
     knowledgeCapsRemaining: { day: config.extraction.max_auto_knowledge_activations_per_day - state.knowledgeActivatedToday },
     horizon: memory.horizon,
     autonomyLevel: config.autonomy_level,
+    // 0.6.0-rc.4 (§4.2): a type outside the allow-list is candidate(type_disabled) under every level.
+    allowedTypes: config.extraction.auto_activate_types,
     knowledgeKind: memory.knowledgeKind,
     isReplacementRow,
     // The validator (V6) already rejected unsafe facts of this run; the stored text of a row that predates
@@ -1381,6 +1383,7 @@ function resolveContest(state: RunState, proposalId: string): ContestResolution 
     source: "extraction",
     sessionId: state.descriptor.session_id,
     ttl: state.ctx.config.ttl,
+    allowedTypes: state.ctx.config.extraction.auto_activate_types,
   });
   return { proposalId, replacement: check.candidate, result };
 }
