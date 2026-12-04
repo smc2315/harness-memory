@@ -56,6 +56,7 @@ import {
   type HookShell,
 } from "../lib/settings";
 import { CLI_LOCK_WAIT_MS, createCliStore, EXIT_USAGE } from "../lib/store";
+import { compareSemver, parseSemver } from "../lib/version";
 
 export const installOptions: OptionSpecs = {
   host: { type: "string", description: "Host to install for (this build: claude)", placeholder: "claude" },
@@ -174,42 +175,20 @@ export function ensureConfigFile(paths: HarnessPaths, patch: Record<string, unkn
 }
 
 /** The pre-release that made `full` the default: every 0.6.0 pre-release sorting before it wrote `standard` instead. */
-const FULL_AUTONOMY_PRERELEASE = ["rc", "2"] as const;
-
-/**
- * Semver §11.4 for pre-release identifier lists: numeric identifiers compare numerically and sort before alphanumeric
- * ones, alphanumeric ones compare in ASCII order, and when every shared identifier is equal the shorter list sorts first.
- */
-function comparePrereleaseIdentifiers(left: readonly string[], right: readonly string[]): number {
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    const a = left[index];
-    const b = right[index];
-    if (a === undefined || b === undefined) return a === undefined ? -1 : 1;
-    const aNumeric = /^\d+$/.test(a);
-    const bNumeric = /^\d+$/.test(b);
-    if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
-    if (aNumeric) {
-      const delta = Number(a) - Number(b);
-      if (delta !== 0) return delta < 0 ? -1 : 1;
-    } else if (a !== b) {
-      return a < b ? -1 : 1;
-    }
-  }
-  return 0;
-}
+const FULL_AUTONOMY_VERSION = "0.6.0-rc.2";
 
 /**
  * True for the builds whose `hm install` wrote `"autonomy_level": "standard"` into a fresh config.json as the default:
  * every 0.6.0 pre-release before rc.2 (`0.6.0-rc.1`, the one that shipped; also `0.6.0-rc.0`, `0.6.0-dev.3`, `0.6.0-alpha`).
  * False for the release (`0.6.0`), rc.2 and later pre-releases (`0.6.0-rc.10`), every other core (`0.5.1`, `0.6.1`, `1.0.0`)
- * and anything that is not a version — the safe side, since a false negative only leaves a file alone. Build metadata
- * (`+…`) is ignored. `compareVersions` (lib/settings.ts) cannot stand in: it reads digit groups only, so there `0.6.0`
- * sorts before `0.6.0-rc.2` and `0.6.0-dev.3` after it.
+ * and anything that is not a version — the safe side, since a false negative only leaves a file alone.
  */
 export function isPreFullAutonomyVersion(version: string): boolean {
-  const match = /^0\.6\.0-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)(?:\+[0-9A-Za-z.-]+)?$/.exec(version.trim());
-  if (match === null) return false;
-  return comparePrereleaseIdentifiers(match[1]!.split("."), FULL_AUTONOMY_PRERELEASE) < 0;
+  const parsed = parseSemver(version);
+  if (parsed === null || parsed.prerelease.length === 0) return false;
+  const [major, minor, patch] = parsed.core;
+  if (major !== 0 || minor !== 6 || patch !== 0) return false;
+  return compareSemver(version, FULL_AUTONOMY_VERSION) < 0;
 }
 
 /**
