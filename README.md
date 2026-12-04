@@ -174,7 +174,7 @@ hm uninstall --purge   # also deletes .harness-memory/ except memory.sqlite.bak-
 ```text
 hooks (no DB)          ledger/*.jsonl ──► queue/<episode>.json ──► worker extract ──► memory.sqlite ──► snapshot/*.v1.*
                        state/*.json        (turn segment)           claude -p +         (one lock,        read by every hook
-                                                                    V1–V12 + reconcile   write_ops)
+                                                                    V1–V14 + reconcile   write_ops)
 ```
 
 ### 1. Ledger — what the hooks write

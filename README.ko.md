@@ -62,7 +62,7 @@ claude:  Bash: pnpm test
 
 ### 릴리스 후보 설치
 
-0.6.0-rc.4은 아직 npm에 없다: `npm install -g harness-memory`는 여전히 **0.5.1, OpenCode 플러그인**을 설치하며 거기에는 `hm` 바이너리가 없다. 대신 GitHub 프리릴리스에 붙은 tarball을 설치한다:
+0.6.0-rc.4는 아직 npm에 없다: `npm install -g harness-memory`는 여전히 **0.5.1, OpenCode 플러그인**을 설치하며 거기에는 `hm` 바이너리가 없다. 대신 GitHub 프리릴리스에 붙은 tarball을 설치한다:
 
 ```bash
 node --version                      # ≥ 20; nvm이면 계속 쓸 버전으로 (nvm alias default <v>)
@@ -174,7 +174,7 @@ hm uninstall --purge   # memory.sqlite.bak-v<N> 백업을 제외한 .harness-mem
 ```text
 훅(DB 없음)            ledger/*.jsonl ──► queue/<episode>.json ──► worker extract ──► memory.sqlite ──► snapshot/*.v1.*
                        state/*.json        (턴 세그먼트)             claude -p +         (lock 하나,       모든 훅이 읽는다
-                                                                    V1–V12 + reconcile   write_ops)
+                                                                    V1–V14 + reconcile   write_ops)
 ```
 
 ### 1. Ledger — 훅이 쓰는 것
@@ -417,7 +417,7 @@ hm install --host claude --with-embeddings   # 패키지 루트에서 npm instal
 | `hm import [--from <file>] [--from auto-memory] [--auto-memory] [--include-project] [--memory-dir <dir>] [--yes] [--sync] [--dry-run] [--provider <name>]` | `CLAUDE.md` / `AGENTS.md` / `.cursorrules`의 불릿을 — 또는 `--from auto-memory`(`--auto-memory`)로 Claude Code 내장 auto memory(`~/.claude/projects/<slug>/memory/`)의 `type: feedback` 노트를(`--include-project`는 `type: project`도, `--memory-dir <dir>`는 유도되지 않는 디렉터리를 지정) — import 에피소드로 쪼개고, 추출기를 `action = create`로 돌리고, 확인 표를 보여 준 뒤 확인된 행을 `source_ref = import:<file>#L<n>`(`import:auto-memory:<file>#L<n>`)의 `human` / `import` 메모리로 삽입한다. 아직 타입을 붙일 수 없는 불릿(추출 CLI 없음)은 그대로 `advise` 행으로 저장했다가 나중에 타입을 붙인다. `--yes`는 확인을 건너뛴다(`import_unconfirmed = 1`, enforcement 상한 `advise`, `hm review`에 표시); `--sync`는 불릿이 사라진 행을 stale로 보낸다(auto-memory는 디렉터리 전체 기준); `--dry-run`은 미리 보기. 재실행은 라인 해시로 멱등이다. |
 | **평가** | |
 | `hm eval:latency [--local] [--runs <n>] [--threshold <ms>] [--memories <n>] [--large] [--hook-script <path>]` | 생성한 300 메모리 픽스처에 대해 `dist/hook.js pre-tool`을 50회 스폰해 min / p50 / p95 / max를 보고한다; p95가 예산(기본 90 ms, `--threshold`)을 넘으면 1로 종료. `--local`은 픽스처 대신 설치된 프로젝트를 측정, `--large`는 2,000 메모리 참고 측정을 추가, `--hook-script`는 다른 `dist/hook.js`를 지정. |
-| `hm eval:replay [--scenario <ids>] [--fixtures <dir>] [--keep] [--verbose]` | 기록된 ledger 픽스처 s01–s16를 실제 훅과 worker(replay provider)로 재생하고 시나리오 단언을 확인한다(저장소 체크아웃의 `test/fixtures/replay` 또는 `--fixtures` 필요); 실패한 검사가 있으면 1로 종료. `--keep`은 시나리오별 임시 프로젝트를 남긴다. |
+| `hm eval:replay [--scenario <ids>] [--fixtures <dir>] [--keep] [--verbose]` | 기록된 ledger 픽스처 s01–s16을 실제 훅과 worker(replay provider)로 재생하고 시나리오 단언을 확인한다(저장소 체크아웃의 `test/fixtures/replay` 또는 `--fixtures` 필요); 실패한 검사가 있으면 1로 종료. `--keep`은 시나리오별 임시 프로젝트를 남긴다. |
 | `hm eval:live` | 라이브 3-팔 평가(마크다운 전용 / 네이티브 auto-memory / harness-memory) — 이후 릴리스. |
 <!-- cli-reference:end -->
 

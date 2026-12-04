@@ -244,7 +244,7 @@ Visible outside `full` for a knowledge replacement accepted by the two-session r
   rules (it is swept like any other candidate; nothing is held) and the replacement stays parked until the candidate
   expiry or until a new extraction names the live row. A contest held by rule 4b is not unresolvable: the contest
   above it settles it in the same pass. The one dogfood
-  pair this applies to ("no other prod system accesses tleft2 MariaDB tables", born from a correction + remember
+  pair this applies to ("no other prod system accesses the legacy MariaDB tables", born from a correction + remember
   episode, versus "Foreign TBL_* tables are read by an external client", born from a failure → resolution episode
   without a human-signal supporter) is a deliberate outcome of rule 3, not a gap: a correction by the user resolves it.
 - A `supersede` cycle — `P(T, R)` and `P′(R, T)` both open, each row proposed as the other's replacement — is held

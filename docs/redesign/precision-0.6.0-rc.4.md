@@ -129,9 +129,10 @@ V13: the signature must match at least one element of the fact's evidence set:
   (d) when the episode carries flags.correction or flags.remember and the fact cites the prompt line: the prompt text, tested with the
       existing text-citation rule patternCited() / textCitesCommand() (validate.ts:240-266, the V4 rule for
       toolless episodes) for command targets, and with extractScopeRefs(prompt_text) for path targets.
-  (a)–(c) use matchSignature() — the hook's own matcher — over input_digest for target command / any / url and over
-  each scope_ref for target path; the hook's matcher checks the signature's tool glob first, so the glob filters legs
-  (b) and (c) as well, not only (a) (amended at implementation). Pass when any element matches.
+  (a)–(c) are first filtered by the signature's tool glob (`toolGlobMatches`, in `collectSignatureEvidence` — the same check
+  the hook makes before it calls the matcher, before-tool.ts:140), then matched with matchSignature() — the hook's own
+  matcher — over input_digest for target command / any / url and over each scope_ref for target path (amended at
+  implementation). Pass when any element matches.
 ```
 
 When nothing matches, V13 follows V10's sequence: relabel `signature_unsupported`; a before_tool-only fact is rejected
@@ -475,7 +476,9 @@ flags; `[fired]`, `[marker]` and `[assistant]` excerpts are not evidence. Rows w
 compiling one, are outside the audit (nothing to judge: neither listed nor counted); rows with a judgeable signature but no
 evidence excerpt (manual `memory:add` rows) are skipped and counted (`skipped N rows without an evidence excerpt`; JSON
 `skipped_without_evidence`). It is report-only and lossy by construction — the 500-character clip hides the
-tail of long commands: on the dump 17 of 106 live signatures match none of their excerpts, `scenarios` among them, but
+tail of long commands (amended at implementation: a cited non-resolving `tool_ok` is stored as the renderer's summarized
+line, so its command is judged at 240 characters — `SUMMARY_LINE_CHARS`, prompt.ts — inside the 500-character excerpt;
+failure and resolving lines keep 500): on the dump 17 of 106 live signatures match none of their excerpts, `scenarios` among them, but
 so do two never-touched active rows with 14 and 12 fires. The drop stays a human decision (`hm memory:edit` /
 `hm memory:demote`); the listing makes it a two-minute review instead of guesswork.
 
@@ -675,7 +678,9 @@ revision, for the reader to check:
 - Grants (§2): pitfall and policy facts alike; subtype null; `adoptRememberTwin` covered; grant verb forms only (suffix
   required on `사용해도`); a sentence ending in `?` is not a grant; `말고` is not a negation; a grant-only turn is `no_signal`.
 - `memory:edit` (§1.3): active rows only, `relevant_tools` kept when it covers the new tool. Audit (§6.2): V13's predicate
-  reused over the excerpts. Install default (§4.2): judged on the pre-existing file, requires `memory/MEMORY.md` itself.
+  reused over the excerpts; amended at implementation, a cited non-resolving `tool_ok` is judged at the summarized line's
+  240-character command clip (`SUMMARY_LINE_CHARS`), failure / resolving lines at 500. Install default (§4.2): judged on
+  the pre-existing file, requires `memory/MEMORY.md` itself.
 - Allow-list (§4.2): optional input, default fallback for all-unknown overrides, `human_row` precedent in
   `decideProposal`, install default when auto-memory is detected.
 - TTL (§5.2): `convention_days` is the ladder base. Expiry (§5.1): framed as bookkeeping; open proposals run out on their
