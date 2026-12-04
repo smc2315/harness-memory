@@ -1141,7 +1141,13 @@ function supportProposal(state: RunState, normalized: NormalizedFact, target: Me
   });
   if (opened.proposalId === null) return null;
   state.proposalIds.push(opened.proposalId);
-  const demotion = evaluateAutoDemotion(state.db, { proposalId: opened.proposalId, now: state.ctx.now, runId: state.runId, ttl: state.ctx.config.ttl, allowedTypes: state.ctx.config.extraction.auto_activate_types });
+  const demotion = evaluateAutoDemotion(state.db, {
+    proposalId: opened.proposalId,
+    now: state.ctx.now,
+    runId: state.runId,
+    ttl: state.ctx.config.ttl,
+    allowedTypes: state.ctx.config.extraction.auto_activate_types,
+  });
   const detail = demotion.applied ? `auto_demotion:${demotion.decision?.effects.join("|") ?? ""}` : `support=${String(opened.supportCount)}/${String(opened.supportSessions)} (${demotion.reason})`;
   return { proposalId: opened.proposalId, detail };
 }

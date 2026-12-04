@@ -17,7 +17,9 @@
  *       proposals close as expired(full_autonomy), and each resolution / activation runs in its own SAVEPOINT (a throw
  *       costs that row and lands in sweptErrors). Runs before (2)/(3) so a candidate that passes today is activated
  *       rather than expired.
- *   (2) TTL: correction / failure_resolution auto rows open a `revalidate` proposal — except, under `full`, a never-fired single-episode row with no open revalidate proposal, which goes stale(ttl_expired) directly (0.6.0-rc.4 §5.1) — other auto rows → stale(ttl_expired)
+ *   (2) TTL: correction / failure_resolution auto rows open a `revalidate` proposal — except, under `full`, a never-fired
+ *       single-episode row with no open revalidate proposal, which goes stale(ttl_expired) directly (0.6.0-rc.4 §5.1) —
+ *       other auto rows → stale(ttl_expired)
  *   (3) auto candidates older than retention.candidate_days → rejected(expiry); proposals past expires_at → expired
  *       (an expired revalidate stales its row)
  *   (5) auto↔auto near-duplicates (Jaccard ≥ 0.8 or cosine ≥ 0.92) → `merge` proposal only
@@ -376,7 +378,13 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
     if (target === null || target.authority !== "auto" || target.status !== "active") continue;
     const outcome = inSavepoint(db, `sp_sweep_demote_${String(index)}`, () => {
       proposals.recomputeDerived(proposal.id);
-      const demotion = evaluateAutoDemotion(db, { proposalId: proposal.id, now, transitionReason: FULL_SWEEP_TRANSITION_REASON, ttl: config.ttl, allowedTypes: config.extraction.auto_activate_types });
+      const demotion = evaluateAutoDemotion(db, {
+        proposalId: proposal.id,
+        now,
+        transitionReason: FULL_SWEEP_TRANSITION_REASON,
+        ttl: config.ttl,
+        allowedTypes: config.extraction.auto_activate_types,
+      });
       const replacementId = proposal.candidateMemoryId;
       const activated = demotion.applied && replacementId !== null && demotion.decision?.effects.includes("replacement:active") === true;
       let closed: string[] = [];

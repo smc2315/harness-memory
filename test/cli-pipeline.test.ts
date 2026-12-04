@@ -191,7 +191,7 @@ describe("hm extract / hm dream", () => {
     expect(missing.stderr).toContain("no database");
 
     await seedProject(project, (db) => {
-      // A convention row: an expired TTL stales it (correction rows get a revalidate proposal instead, §5.8, or stale directly under full when never fired (rc.4 §5.1)).
+      // A convention row: an expired TTL stales it — correction rows get a revalidate proposal instead (§5.8) unless the rc.4 §5.1 gate stales them directly (never fired, single episode, under full).
       new MemoryRepository(db, { clock: () => CLI_NOW }).create(autoMemory({ summary: "Expired auto row for dream", status: "active", knowledgeKind: "convention", ttlExpiresAt: "2026-11-01T00:00:00.000Z" }));
     });
     const dream = await runHm(project, ["dream", "--json"], clockOptions(CLI_NOW, { seams: { provider: null } }));
