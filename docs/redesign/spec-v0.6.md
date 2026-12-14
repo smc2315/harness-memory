@@ -55,6 +55,8 @@ worker는 `spawn(process.execPath, [workerPath, ...], {detached: true, stdio: 'i
 | `raw/<run_id>.json`, `locks/*.lock/`, `logs/*.log`, `config.json`, `install-manifest.json` | provider 원본 캐시(24 h; `suspect` 7 d); `mkdirSync` 원자 lock + `owner.json`; 호출당 한 줄(5 MB × 3 회전); 설정; 매니페스트 | worker / 획득자 / 전원 / install |
 | `~/.harness-memory/worker/<repo_hash>/`; `~/.harness-memory/global.sqlite` | headless CLI용 빈 cwd, **git 저장소 밖**(Claude Code는 cwd 상위 `CLAUDE.md`·auto memory·프로젝트 훅을, Codex는 git 루트까지의 `AGENTS.md`를 로드한다); v0.5 글로벌 DB는 그대로 둠 | install; CLI `--global`만(훅은 읽지 않음, 0.7) |
 
+`<repo>`는 store 루트다. 0.6.0-rc.5부터 linked worktree(`.git`이 파일이고 그 `gitdir:` 대상에 `commondir`가 있는 체크아웃)의 store 루트는 그 메인 체크아웃에서 같은 디렉터리가 쓰는 store다: 워크트리 세션은 저장소의 store 하나를 읽고 쓰고, 경로는 메인 체크아웃 기준 상대 경로로 기록된다. 저장소에 store가 있으면 워크트리 루트의 `.harness-memory/`는 무시되며, 메인 체크아웃이 없는 배치(bare, `separate-git-dir`, 서브모듈의 워크트리)는 예전처럼 워크트리마다 자기 store를 쓴다. 해석 규칙과 한계: [worktree-0.6.0-rc.5.md](worktree-0.6.0-rc.5.md) §1, §7.
+
 `last_scope_ref`와 `pending_failures`는 상태 파일에 없다: 병렬 `PostToolUse` 훅이 써야 하는 값이라 ledger 꼬리에서 파생한다(§5.1, §6.2).
 
 ### 3.3 모듈 맵
@@ -510,7 +512,7 @@ E  queue 파일 삭제; 남은 자격 에피소드가 있으면 B로(실행당 �
 | F6 | `node` 이동·부재 / exec-form 미지원 / DB가 코드보다 새로움 / 중복 훅 등록 | `process.execPath` 기록, `doctor --fix`; shell-form 기록(§8.7); 읽기 전용 + "upgrade"; `tool_use_id`로 ledger 중복 제거 |
 | F7 | 인터럽트·API 오류로 Stop 없음 | 다음 `prompt`가 `interrupted`로 닫고 `correction_for` 연결 |
 
-관측성: 훅마다 `… PreToolUse tool=bash gen=42 activated=1 suppressed=17 decision=soft_deny delivery=before dur=63ms ok` 한 줄(`ok | bad_stdin | snapshot_missing | disabled | skipped:<reason> | error:<code>`; `HARNESS_MEMORY_DEBUG=1`이면 전체 JSON). `doctor`는 매니페스트 대 실제 등록, node 경로, 이벤트별 마지막 호출, 큐 깊이, 마지막 `extraction_runs`, probe 결과, lock 상태, `quick_check`, `user_version`, `db_generation` 대 스냅샷, `hooks.log` p95, 도달 불가 메모리, Git Bash 유무를 교차 확인하고 `--host-debug`로 호스트 디버그 로그의 `finished with status 0` 줄을 찾는다.
+관측성: 훅마다 `… pre-tool tool=bash gen=42 activated=1 suppressed=17 decision=deny delivery=before enforcement=soft_deny dur=63ms ws=- ok` 한 줄(`ws`는 호출이 온 linked worktree의 이름표, 워크트리 밖이면 `-`; status는 언제나 마지막 필드; `ok | bad_stdin | snapshot_missing | disabled | skipped:<reason> | error:<code>`; `HARNESS_MEMORY_DEBUG=1`이면 전체 JSON). `doctor`는 매니페스트 대 실제 등록, node 경로, 이벤트별 마지막 호출, 큐 깊이, 마지막 `extraction_runs`, probe 결과, lock 상태, `quick_check`, `user_version`, `db_generation` 대 스냅샷, `hooks.log` p95, 도달 불가 메모리, Git Bash 유무를 교차 확인하고 `--host-debug`로 호스트 디버그 로그의 `finished with status 0` 줄을 찾는다.
 
 ---
 
@@ -615,7 +617,7 @@ E  queue 파일 삭제; 남은 자격 에피소드가 있으면 B로(실행당 �
 
 1. 교정 유래 auto 피트폴의 기본 `soft_deny`를 유지할지, dogfood regret > 0.1이면 `advise`로 내릴지(명세는 유지).
 2. 추출 모델 기본값과 Codex 쪽 기본; `-p`가 `--bare` 기본이 되면 `codex exec`/OpenCode 폴백을 자동 선택할지 API 키를 선택 제공할지.
-3. 0.7 후보: heeded-fire 추론, 신뢰 티어, 글로벌 DB 동기화, auto↔auto 자동 병합, `buckets`, `legacy_*` 삭제, `decision` 자동 활성화, worktree의 `.harness-memory` 공유.
+3. 0.7 후보: heeded-fire 추론, 신뢰 티어, 글로벌 DB 동기화, auto↔auto 자동 병합, `buckets`, `legacy_*` 삭제, `decision` 자동 활성화.
 4. `before_model`의 non-baseline 행을 "scope 교차 ∧ BM25"로 결합 게이트하면(§6.1) 경로 토큰이 없는 프롬프트("API에 rate limit 붙여줘")에서는 scope가 있는 workflow가 전혀 뜨지 않는다. dogfood에서 `before_model` 발화가 지나치게 드물면 "scope 교차 ∨ BM25 ≥ 높은 임계"로 완화할지.
 
 ### 15.4 비평 중 기각·부분 수용한 항목

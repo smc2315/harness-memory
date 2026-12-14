@@ -15,6 +15,18 @@ For anyone with an existing `.harness-memory/memory.sqlite` written by 0.3–0.5
 | Database | `user_version` 9–16 | `user_version` 24 (migrations 017–024), backups `memory.sqlite.bak-v<N>` |
 | Embeddings | installed by default | optional (`hm install --with-embeddings`), idle-exit helper |
 
+## Upgrading from 0.6.0-rc.4 to 0.6.0-rc.5
+
+- No schema change: `user_version` stays 24 and no backup is taken. No new config key. Design: [worktree-0.6.0-rc.5.md](worktree-0.6.0-rc.5.md).
+- Run `hm install --host claude` in the main checkout with Claude Code closed, as for any upgrade. One install serves every linked worktree of the repository: sessions in a worktree now use the main checkout's store. Run from a worktree, `hm install` installs at the main checkout and says so.
+- A store that `hm install` (or a copy) created inside a worktree before rc.5 is not merged and is ignored while the repository has a store. `hm doctor` lists such worktrees (`store.worktree_local`). Keep its rows with `hm memory:export --root <worktree>`, or remove it with `hm uninstall --purge --root <worktree>`.
+- Rows learned in a nested worktree before rc.5 carry a `.claude/worktrees/<name>/` prefix in their scope or path signature; `hm doctor` lists them (`scope.worktree_prefixed`) with `hm memory:demote <id>` for an active row and `hm memory:reject <id>` for a candidate. There is no automatic rewrite: the rule is learned again with a canonical scope the next time it applies.
+- The embedding helper's socket / pipe name and the worker directory under `~/.harness-memory/worker/` are now derived from the store root's real path. For a store whose path was spelled differently from its real path (a symlink or a Windows junction, an 8.3 short name, another drive-letter or path case, macOS `/var` against `/private/var`) an embedding helper started by rc.4 is not reused: a new one starts and the old one exits when idle. Nothing in the store changes.
+- Scripts: `hm db:migrate` and `hm snapshot:rebuild` no longer create a missing database (they exit 1); run `hm install --host claude` to create one. `hm import` now exits 75 when another worker keeps `locks/worker.lock` for 60 s, and has written nothing then; retry it. `hm uninstall` in a linked worktree needs `--root`. Every command run in a linked worktree prints one `workspace …` note on stderr, and JSON object results gain a `workspace` field.
+- `logs/hooks.log` lines gain `ws=<name>` (`ws=-` outside a linked worktree) right before the status; a parser that reads the status as the last field is unaffected.
+- On Windows, Claude Code CLI sessions in a worktree do not load project-scope hooks (`hm doctor`: `hooks.worktree_reach`); use the desktop app for worktree sessions, or `hm install --host claude --user`.
+- Rollout check (design §12): start a session in a sibling worktree, run `hm status` there (stderr must say `workspace <name> (worktree of <main checkout>)` and the line must end with `| workspace <name>`; `hm doctor` there shows the main checkout's store under `store.workspace`), and check that `logs/hooks.log` in the main checkout gains lines with `ws=<name>`.
+
 ## Upgrading from 0.6.0-rc.3 to 0.6.0-rc.4
 
 - No schema change: `user_version` stays 24 and no backup is taken. `EXTRACTOR_VERSION` is 2026.12.v3, so the 24-hour raw-output cache is not reused; episodes already extracted are not re-run.
@@ -45,8 +57,8 @@ For anyone with an existing `.harness-memory/memory.sqlite` written by 0.3–0.5
 ## Upgrade steps (Claude Code)
 
 ```bash
-# 0.6.0-rc.4 is a GitHub pre-release, not on npm yet: plain `npm install -g harness-memory` still installs 0.5.1
-npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.4/harness-memory-0.6.0-rc.4.tgz
+# 0.6.0-rc.5 is a GitHub pre-release, not on npm yet: plain `npm install -g harness-memory` still installs 0.5.1
+npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.5/harness-memory-0.6.0-rc.5.tgz
 #   (once published: npm install -g harness-memory@next; or update the project devDependency the same way)
 cd <project>
 hm install --host claude                   # migrates memory.sqlite → v24 (backup first), builds the snapshot, registers 9 hooks
@@ -120,7 +132,7 @@ On the author's real v0.5 databases: v9 (13 memories, 142 evidence rows, 75 lega
 
 `hm uninstall --purge` keeps the `memory.sqlite.bak-v<N>` files for the same reason.
 
-## Known gaps (0.6.0-rc.4)
+## Known gaps (0.6.0-rc.5)
 
 - Live `claude -p` extraction has run in two synthetic sessions only (six calls on the `sonnet` alias; see docs/redesign/phase-e-notes.md); the replay provider covers the tests; the first dogfood run (17 days, one Java/Spring project, Claude Code on WSL) is summarised in CHANGELOG.md and docs/redesign/full-autonomy-0.6.0-rc.2.md. The first live probe failed with `api 404` because the interactive default model was a gateway id — the claude provider now passes `--model sonnet` unless `extraction.model` is set, and such failures show as `probe provider_error` with the API message. Report any probe result other than `ok` / `not_logged_in` with `hm doctor --json`.
 - Exec-form hooks are written when `claude --version` ≥ 2.1.139 or unknown; the minimum is inferred from release mirrors. If Claude Code reports hook errors on every call, re-run `hm install --host claude --hook-form shell`.
@@ -129,3 +141,4 @@ On the author's real v0.5 databases: v9 (13 memories, 142 evidence rows, 75 lega
 - The advise cooldown's window is bounded by the 256 KiB ledger tail the `PreToolUse` hook reads: in a very busy session an `advise` row fires again sooner than `before_tool.advise_repeat_hours` — never less often than before rc.4.
 - `hm memory:list --signature-unsupported` is lossy by construction: a provenance excerpt keeps 240 characters of a summarized `tool_ok` command and 500 of a failure / resolving line, so a pattern that sits in the clipped tail of a long command is listed as unsupported, and rows without an evidence excerpt (manual `memory:add` rows) are skipped and counted rather than judged. The drop stays a human decision (`hm memory:edit` / `hm memory:demote`).
 - Under `full` nobody is told when a never-fired single-episode row goes stale at its TTL (the daily digest is suppressed); `hm dream` (`staled unused: N`) and `hm memory:history <id>` show it. `standard` keeps the `revalidate` grace for such rows by design.
+- Worktrees (rc.5): bare repositories, `separate-git-dir` repositories and worktrees of a submodule have no main checkout, so each worktree keeps its own store; a store inside a worktree is ignored while the repository has one and its rows are not merged (`--root <worktree>` still reaches them); Claude Code CLI sessions in a worktree on Windows do not load project-scope hooks. A worktree moved with `git worktree move` or `git worktree repair` does not change the mtime of `<common dir>/worktrees` that the cached worktree list is keyed on, so absolute paths into it from another checkout can stay unrewritten for up to 10 minutes. Paths inside command text, in prompts and in Glob / Grep patterns are not rewritten.
