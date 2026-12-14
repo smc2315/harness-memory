@@ -9,8 +9,10 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { ensureStateGitignore, findExecutable, GIT_EXCLUDE_LINE, gitExcludeFile, hasGitExcludeLine, resolveGitDirPointer, STATE_GITIGNORE_CONTENT, stateGitignoreFile } from "../src/cli/lib/paths";
+import { ensureStateGitignore, findExecutable, GIT_EXCLUDE_LINE, gitExcludeFile, hasGitExcludeLine, resolveCliWorkspace, resolveGitDirPointer, STATE_GITIGNORE_CONTENT, stateGitignoreFile, workspaceNotice } from "../src/cli/lib/paths";
 import { resolvePaths } from "../src/core/paths";
+import { resolveWorkspace } from "../src/core/workspace";
+import { addStore, buildRow, createRepoFixture, writeLinkedWorktree, type RepoFixture } from "./helpers/worktree-fixture";
 
 let base: string;
 
@@ -101,5 +103,60 @@ describe("findExecutable", () => {
     expect(findExecutable(["tool.cmd"], env)).toBe(join(second, "tool.cmd"));
     expect(findExecutable(["missing.exe"], env)).toBeNull();
     expect(existsSync(join(first, "tool.cmd"))).toBe(false);
+  });
+});
+
+describe("resolveCliWorkspace", () => {
+  let fixture: RepoFixture;
+  let b: string;
+  let m: string;
+  let sibling: string;
+
+  beforeEach(() => {
+    fixture = createRepoFixture();
+    b = fixture.base;
+    m = addStore(fixture.main);
+    sibling = writeLinkedWorktree(m, join(b, "repo-x"));
+  });
+
+  afterEach(() => {
+    fixture.cleanup();
+  });
+
+  test("the cwd decides: a sibling worktree resolves to the repository's store", () => {
+    expect(resolveCliWorkspace({ cwd: join(sibling, "src") })).toMatchObject({ paths: { root: m }, literal: false, workspace: { origin: "repository", worktree: sibling } });
+  });
+
+  test("--root and a --db inside .harness-memory are literal; the workspace still describes the cwd", () => {
+    expect(resolveCliWorkspace({ cwd: sibling, root: sibling })).toMatchObject({ paths: { root: sibling }, literal: true, workspace: { origin: "repository" } });
+    expect(resolveCliWorkspace({ cwd: m, db: join(sibling, ".harness-memory", "memory.sqlite") })).toMatchObject({ paths: { root: sibling }, literal: true });
+  });
+
+  test("a loose --db replaces only the database file", () => {
+    const res = resolveCliWorkspace({ cwd: sibling, db: join(b, "loose.sqlite") });
+    expect(res).toMatchObject({ paths: { root: m, db: join(b, "loose.sqlite") }, literal: false });
+  });
+
+  test("no store anywhere: a worktree resolves to its main checkout, a plain directory as today", () => {
+    const second = createRepoFixture();
+    try {
+      const m2 = second.main;
+      const sibling2 = writeLinkedWorktree(m2, join(second.base, "repo-y"));
+      expect(resolveCliWorkspace({ cwd: sibling2 }).paths.root).toBe(m2);
+      expect(resolveCliWorkspace({ cwd: join(m2, "src") }).paths.root).toBe(m2); // nearest .git, as today
+    } finally {
+      second.cleanup();
+    }
+  });
+
+  test("workspaceNotice", () => {
+    expect(workspaceNotice(resolveWorkspace(sibling))).toBe(`workspace repo-x (worktree of ${m})`);
+    expect(workspaceNotice(resolveWorkspace(m))).toBeNull();
+    const bare = buildRow(15);
+    try {
+      expect(workspaceNotice(resolveWorkspace(join(bare.base, "bw")))).toBe("workspace bw (linked worktree without a main checkout)");
+    } finally {
+      bare.cleanup();
+    }
   });
 });

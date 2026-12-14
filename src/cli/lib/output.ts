@@ -19,15 +19,27 @@ export const processStreams: CliStreams = {
 };
 
 export class Printer {
+  private jsonFields: Record<string, unknown> | null = null;
+
   constructor(
     private readonly streams: CliStreams,
     readonly json: boolean
   ) {}
 
-  /** The command's one result: JSON document in `--json` mode, rendered text lines otherwise. */
+  /** Fields added to every plain-object JSON result (the `workspace` object of rc.5 §3); null clears them. */
+  setJsonFields(fields: Record<string, unknown> | null): void {
+    this.jsonFields = fields;
+  }
+
+  /**
+   * The command's one result: JSON document in `--json` mode (with the fields of `setJsonFields` added when the
+   * value is a plain, non-array object), rendered text lines otherwise.
+   */
   result<T>(value: T, render: (value: T) => readonly string[]): void {
     if (this.json) {
-      this.streams.stdout(`${JSON.stringify(value, null, 2)}\n`);
+      const fields = this.jsonFields;
+      const merged = fields !== null && typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value, ...fields } : value;
+      this.streams.stdout(`${JSON.stringify(merged, null, 2)}\n`);
       return;
     }
     const lines = render(value);

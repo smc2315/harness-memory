@@ -9,7 +9,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { DB_FILE_NAME, findProjectRoot, HARNESS_DIR_NAME, resolvePaths, type HarnessPaths } from "../../core/paths";
-import { readGitPointer } from "../../core/workspace";
+import { readGitPointer, resolveWorkspace, workspaceLabel, type Workspace } from "../../core/workspace";
 
 export const PACKAGE_NAME = "harness-memory";
 export const HOOK_SCRIPT_NAME = "hook.js";
@@ -24,29 +24,61 @@ export interface CliPathOptions {
   db?: string | null;
 }
 
+export interface CliResolution {
+  paths: HarnessPaths;
+  /** Resolved from the cwd, also when --root / --db name the root (D12). */
+  workspace: Workspace;
+  /** True when --root, or a --db inside a `.harness-memory` directory, named the root. */
+  literal: boolean;
+}
+
 /**
- * `--db <x>/.harness-memory/memory.sqlite` → project `<x>`; any other `--db` keeps the discovered
- * project but points `db` / `.prev` / `.bak-v<N>` at the given file. Without `--db`/`--root` the project
- * is the nearest ancestor with `.harness-memory/`, else with `.git/`, else `cwd` (spec §3.4).
+ * `--root <dir>` and `--db <x>/.harness-memory/memory.sqlite` name the root literally (`<dir>`, `<x>`). Without
+ * them the root is the store of the repository the cwd belongs to (rc.5 §3: a linked worktree uses the main
+ * checkout's store), else, with no store anywhere, the main checkout of a linked worktree, else today's discovery
+ * (nearest `.harness-memory/`, then `.git`, then cwd; spec §3.4). Any other `--db` keeps that root and points
+ * `db` / `.prev` / `.bak-v<N>` at the given file. The workspace always describes the cwd.
  */
-export function resolveCliPaths(options: CliPathOptions): HarnessPaths {
+export function resolveCliWorkspace(options: CliPathOptions): CliResolution {
+  const workspace = resolveWorkspace(options.cwd);
   const dbOverride = options.db === undefined || options.db === null || options.db.length === 0 ? null : resolve(options.cwd, options.db);
   let root: string;
+  let literal = true;
   if (options.root !== undefined && options.root !== null && options.root.length > 0) {
     root = resolve(options.cwd, options.root);
   } else if (dbOverride !== null && basename(dirname(dbOverride)) === HARNESS_DIR_NAME) {
     root = dirname(dirname(dbOverride));
   } else {
-    root = findProjectRoot(options.cwd);
+    literal = false;
+    root = workspace.store ?? (workspace.origin === "none" && workspace.main !== null ? workspace.main : findProjectRoot(options.cwd));
   }
   const paths = resolvePaths(root);
-  if (dbOverride === null || dbOverride === paths.db) return paths;
+  if (dbOverride === null || dbOverride === paths.db) return { paths, workspace, literal };
   return {
-    ...paths,
-    db: dbOverride,
-    dbPrev: `${dbOverride}.prev`,
-    dbBackup: (userVersion: number) => `${dbOverride}.bak-v${userVersion}`,
+    paths: {
+      ...paths,
+      db: dbOverride,
+      dbPrev: `${dbOverride}.prev`,
+      dbBackup: (userVersion: number) => `${dbOverride}.bak-v${userVersion}`,
+    },
+    workspace,
+    literal,
   };
+}
+
+/** The project paths alone (see `resolveCliWorkspace`). */
+export function resolveCliPaths(options: CliPathOptions): HarnessPaths {
+  return resolveCliWorkspace(options).paths;
+}
+
+/**
+ * The one stderr line a command run from a linked worktree prints (rc.5 §3): `workspace <label> (worktree of
+ * <main>)`, or `workspace <label> (linked worktree without a main checkout)`; null outside a linked worktree.
+ */
+export function workspaceNotice(workspace: Workspace): string | null {
+  const label = workspaceLabel(workspace);
+  if (label === null) return null;
+  return workspace.main === null ? `workspace ${label} (linked worktree without a main checkout)` : `workspace ${label} (worktree of ${workspace.main})`;
 }
 
 function selfDirectory(): string {

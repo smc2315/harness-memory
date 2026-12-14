@@ -6,6 +6,7 @@
 
 import type { HarnessConfig } from "../core/config";
 import type { HarnessPaths } from "../core/paths";
+import type { Workspace } from "../core/workspace";
 import type { ExtractionProvider } from "../dream/extract/providers/types";
 import type { ParsedArgs } from "./lib/args";
 import type { Printer } from "./lib/output";
@@ -55,6 +56,10 @@ export interface CommandContext {
   nowMs: () => number;
   seams: CliSeams;
   paths: HarnessPaths;
+  /** Which checkout the cwd belongs to (rc.5 §3); resolved from the cwd also when --root / --db name the root. */
+  workspace: Workspace;
+  /** True when --root, or a --db inside a `.harness-memory` directory, named the root (not the workspace resolution). */
+  literalRoot: boolean;
   config: HarnessConfig;
   packageRoot: string | null;
   version: string;
