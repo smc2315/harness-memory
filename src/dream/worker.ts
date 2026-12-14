@@ -499,7 +499,8 @@ export function leaseSession(
     return { ...result, op: { id: null, kind: "extract:lease", noop: true, wrote } };
   }
 
-  const cached = provider.name === "replay" ? null : readProbeCache(db, now);
+  const fresh = provider.name === "replay" ? null : readProbeCache(db, now);
+  const cached = fresh?.result === "missing" ? null : fresh; // "missing" is a fact about another environment
   result.probeCache = cached;
   if (cached !== null && cached.result !== "ok") {
     if (dueTotal > 0) result.waiting = { count: dueTotal, reason: cached.result };

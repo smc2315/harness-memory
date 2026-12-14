@@ -90,3 +90,46 @@ describe("providerEnv", () => {
     }
   });
 });
+
+describe("workerEnv", () => {
+  async function withEnv(set: Record<string, string | undefined>, run: () => void | Promise<void>): Promise<void> {
+    const keys = ["HARNESS_MEMORY_CLAUDE_BIN", "CLAUDE_CODE_EXECPATH"];
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    try {
+      for (const key of keys) {
+        const value = set[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await run();
+    } finally {
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    }
+  }
+
+  test("workerEnv hands the session's Claude binary to the worker as a hint", async () => {
+    const { providerEnv, workerEnv } = await import("../src/core/process");
+    await withEnv({ CLAUDE_CODE_EXECPATH: "/opt/claude/claude" }, () => {
+      expect(workerEnv().HARNESS_MEMORY_CLAUDE_BIN).toBe("/opt/claude/claude");
+      expect(workerEnv().CLAUDE_CODE_EXECPATH).toBeUndefined();
+      expect(workerEnv().HARNESS_MEMORY_DISABLE).toBe("1");
+      expect(providerEnv().HARNESS_MEMORY_CLAUDE_BIN).toBeUndefined(); // other children are unchanged
+    });
+  });
+
+  test("workerEnv keeps an explicit HARNESS_MEMORY_CLAUDE_BIN and adds nothing without a session binary", async () => {
+    const { workerEnv } = await import("../src/core/process");
+    await withEnv({ HARNESS_MEMORY_CLAUDE_BIN: "/x/own", CLAUDE_CODE_EXECPATH: "/opt/claude/claude" }, () => {
+      expect(workerEnv().HARNESS_MEMORY_CLAUDE_BIN).toBe("/x/own");
+    });
+    await withEnv({}, () => {
+      expect("HARNESS_MEMORY_CLAUDE_BIN" in workerEnv()).toBe(false);
+    });
+    await withEnv({ CLAUDE_CODE_EXECPATH: "" }, () => {
+      expect("HARNESS_MEMORY_CLAUDE_BIN" in workerEnv()).toBe(false);
+    });
+  });
+});

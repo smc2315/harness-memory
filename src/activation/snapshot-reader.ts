@@ -12,7 +12,7 @@ import { existsSync, readFileSync, statSync, utimesSync, writeFileSync, mkdirSyn
 import { fileURLToPath } from "node:url";
 
 import type { HarnessPaths } from "../core/paths";
-import { spawnDetached } from "../core/process";
+import { spawnDetached, workerEnv } from "../core/process";
 import {
   ACTIVE_SNAPSHOT_SCHEMA,
   LEXICAL_SNAPSHOT_SCHEMA,
@@ -152,7 +152,7 @@ export function resolveWorkerScript(): string {
 }
 
 export function defaultSpawnWorker(command: "extract" | "dream" | "reindex", root: string): number | null {
-  return spawnDetached(resolveWorkerScript(), [root, command], { cwd: root });
+  return spawnDetached(resolveWorkerScript(), [root, command], { cwd: root, env: workerEnv() });
 }
 
 /**

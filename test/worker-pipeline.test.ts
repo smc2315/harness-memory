@@ -274,6 +274,20 @@ describe("worker extract", () => {
     });
   });
 
+  test("a cached 'missing' from a worker without a binary does not stop a worker that has one", async () => {
+    queueEpisode(s01);
+    await worker({ provider: null });
+    const store = composeStore({ paths, config, logger: silentWorkerLogger, clock });
+    await store.read((db) => expect(getMeta(db, "last_probe_result")).toBe("missing"));
+    clockNow = "2026-11-08T15:01:00.000Z"; // one minute later: well inside PROBE_FAILURE_CACHE_MS
+    const good = fakeProvider({ probe: "ok", extract: () => ({ status: "ok", raw: JSON.stringify(outputFixture([factFixture({ evidence_refs: ["e1"] })])) }) });
+    const result = await worker({ provider: good });
+    expect(good.probes).toBe(1);
+    expect(result.processed).toHaveLength(1);
+    expect(result.waiting).toBeNull();
+    await store.read((db) => expect(getMeta(db, "last_probe_result")).toBe("ok"));
+  });
+
   test("a provider timeout marks the episode failed with a 1 h backoff; the third failure is dead", async () => {
     const descriptor = queueEpisode(s01);
     const provider = fakeProvider({ probe: "ok", extract: () => ({ status: "timeout", raw: "", error: "killed after 120 s" }) });

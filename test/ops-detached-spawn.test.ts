@@ -53,9 +53,12 @@ const POISON: Record<string, string> = {
 
 let fixture: HarnessFixture;
 const saved: Record<string, string | undefined> = {};
+let savedClaudeBin: string | undefined;
 
 beforeEach(() => {
   recorded.length = 0;
+  savedClaudeBin = process.env.HARNESS_MEMORY_CLAUDE_BIN;
+  delete process.env.HARNESS_MEMORY_CLAUDE_BIN;
   for (const [key, value] of Object.entries(POISON)) {
     saved[key] = process.env[key];
     process.env[key] = value;
@@ -68,6 +71,8 @@ afterEach(() => {
     if (saved[key] === undefined) delete process.env[key];
     else process.env[key] = saved[key];
   }
+  if (savedClaudeBin === undefined) delete process.env.HARNESS_MEMORY_CLAUDE_BIN;
+  else process.env.HARNESS_MEMORY_CLAUDE_BIN = savedClaudeBin;
   fixture.cleanup();
 });
 
@@ -132,6 +137,8 @@ describe("detached spawns never open a console window", () => {
     expect(recorded).toHaveLength(1);
     expectDetached(recorded[0]!, { script: /worker\.js$/, rest: [fixture.root, "reindex"] });
     expect(recorded[0]!.options.cwd).toBe(fixture.root);
+    expect(recorded[0]!.options.env!.HARNESS_MEMORY_CLAUDE_BIN).toBe(POISON.CLAUDE_CODE_EXECPATH);
+    expect(recorded[0]!.options.env!.CLAUDE_CODE_EXECPATH).toBeUndefined();
   });
 
   test("requestReindex is throttled: one spawn per minute per project", () => {
@@ -148,5 +155,6 @@ describe("detached spawns never open a console window", () => {
     expect(ensureHelper(fixture.paths, { scriptPath: "C:\\pkg\\dist\\embed-helper.js", nowMs: 1_030_000 })).toBe(false);
     expect(recorded).toHaveLength(1);
     expectDetached(recorded[0]!, { script: /embed-helper\.js$/, rest: [fixture.root] });
+    expect(recorded[0]!.options.env!.HARNESS_MEMORY_CLAUDE_BIN).toBeUndefined();
   });
 });
