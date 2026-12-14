@@ -14,6 +14,7 @@ import {
   isCanonicalTool,
   toolFamily,
   type CanonicalTool,
+  type CanonicalToolFamily,
   type Host,
   type ShellDialect,
   type SignatureTarget,
@@ -344,11 +345,13 @@ export function extractScopeRefs(text: string, root?: RootSpec): string[] {
 
 /**
  * §2.4: the ref of a path tool is its (canonical) target, or null (D7). Only the filters that keep a ref bounded and safe
- * apply: absolute targets, credential-shaped targets, `..` segments, refs without a letter or digit and refs over
- * 256 characters have none; a glob tail is cut. Spaces, brackets and `$` are part of a real file name, not delimiters.
+ * apply: absolute targets, targets with a colon other than a drive letter's (a URL, `host:path`, as in rc.4),
+ * credential-shaped targets, `..` segments, refs without a letter or digit and refs over 256 characters have none; a
+ * glob tail is cut. Spaces, brackets and `$` are part of a real file name, not delimiters.
  */
 export function pathTargetRef(target: string): string | null {
   if (isAbsoluteLike(target)) return null;
+  if (hasForeignColon(target)) return null;
   if (scrubCredentials(target) !== target) return null;
   const value = stripGlobTail(target).replace(/\/+$/, "");
   if (value.length === 0 || value === "." || value === "..") return null;
@@ -405,6 +408,14 @@ function digestJson(value: unknown): string | null {
   }
 }
 
+/** The tool families whose target is a path (§2.4): one ref, the target itself (`pathTargetRef`). */
+export const PATH_TOOL_FAMILIES = ["edit", "write", "read", "glob", "grep"] as const satisfies readonly CanonicalToolFamily[];
+export type PathToolFamily = (typeof PATH_TOOL_FAMILIES)[number];
+
+export function isPathToolFamily(family: string): family is PathToolFamily {
+  return (PATH_TOOL_FAMILIES as readonly string[]).includes(family);
+}
+
 /**
  * bash → `command`; edit/write/read/glob/grep → `file_path` | `path` | `notebook_path`; fetch → `url`;
  * mcp/task/other → `JSON.stringify(input).slice(0, 2000)` as `any`.
@@ -412,6 +423,26 @@ function digestJson(value: unknown): string | null {
 export function pickTarget(canonical: CanonicalTool, toolInput: unknown, options: PickTargetOptions = {}): PickedTarget {
   const input = asRecord(toolInput);
   const family = toolFamily(canonical);
+
+  if (isPathToolFamily(family)) {
+    const path = readString(input, ["file_path", "path", "notebook_path", "filePath", "file"]);
+    if (path === null) return { kind: "path", target: null, scopeRefs: [], programToken: null };
+    let target = normalizeSlashes(path.trim());
+    if (isAbsoluteLike(target)) {
+      const relative = relativizeToRoot(target, options.root);
+      if (relative !== null) {
+        target = relative;
+      } else if (options.root !== undefined && typeof options.root !== "string") {
+        // a checkout root itself, or a path outside the store, under a worktree: the main checkout's spelling (D6).
+        // A target no rewrite matched keeps today's spelling (no Git Bash conversion), so its input_digest is rc.4's.
+        target = matchRewrite(normalizeCandidate(target), options.root) ?? target;
+      }
+    } else {
+      target = target.replace(/^(\.\/)+/, "");
+    }
+    const ref = pathTargetRef(target);
+    return { kind: "path", target, scopeRefs: ref === null ? [] : [ref], programToken: null };
+  }
 
   switch (family) {
     case "bash": {
@@ -424,29 +455,6 @@ export function pickTarget(canonical: CanonicalTool, toolInput: unknown, options
         scopeRefs: extractScopeRefs(command, options.root),
         programToken: clipProgramToken(primaryProgramToken(command, options.dialect ?? null)),
       };
-    }
-    case "edit":
-    case "write":
-    case "read":
-    case "glob":
-    case "grep": {
-      const path = readString(input, ["file_path", "path", "notebook_path", "filePath", "file"]);
-      if (path === null) return { kind: "path", target: null, scopeRefs: [], programToken: null };
-      let target = normalizeSlashes(path.trim());
-      if (isAbsoluteLike(target)) {
-        const relative = relativizeToRoot(target, options.root);
-        if (relative !== null) {
-          target = relative;
-        } else if (options.root !== undefined && typeof options.root !== "string") {
-          // a checkout root itself, or a path outside the store, under a worktree: the main checkout's spelling (D6).
-          // A target no rewrite matched keeps today's spelling (no Git Bash conversion), so its input_digest is rc.4's.
-          target = matchRewrite(normalizeCandidate(target), options.root) ?? target;
-        }
-      } else {
-        target = target.replace(/^(\.\/)+/, "");
-      }
-      const ref = pathTargetRef(target);
-      return { kind: "path", target, scopeRefs: ref === null ? [] : [ref], programToken: null };
     }
     case "fetch": {
       const url = readString(input, ["url", "uri"]);

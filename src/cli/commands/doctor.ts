@@ -12,7 +12,7 @@
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { EXIT_CODES } from "../../core/errors";
 import { HARNESS_DIR_NAME, pathKey, TARGET_USER_VERSION, unixSocketPathTooLong } from "../../core/paths";
@@ -41,7 +41,7 @@ import { runHookSelfTest, type SelfTestResult } from "../lib/selftest";
 import { findGitBash, HOOK_REGISTRATIONS, listHarnessHooks, mergeHarnessHooks, readSettingsFile, writeSettingsFile, type HarnessHookEntry, type HookCommandSpec } from "../lib/settings";
 import { CLI_LOCK_WAIT_MS, createCliStore } from "../lib/store";
 import { versionDrift } from "../lib/version";
-import { compareRegistration, pendingInstallChanges, readConfigRecord } from "./install";
+import { compareRegistration, hookScriptInWorktree, pendingInstallChanges, readConfigRecord } from "./install";
 
 export const doctorOptions: OptionSpecs = {
   fix: { type: "boolean", description: "Rewrite the node/hook-script path in the settings file and rebuild the snapshot" },
@@ -117,8 +117,12 @@ interface WorkspaceFacts {
   commonDir: string | null;
   /** Linked worktrees of that common directory, listed directly (never through the hooks' cache: D8). */
   linked: WorktreeRoot[];
-  /** Linked roots other than the store root that hold a `.harness-memory/` directory of their own (never opened). */
+  /** Linked roots other than the store root that hold a `.harness-memory/` directory of their own (never opened), native separators. */
   local: string[];
+  /** True when every `local` store is shadowed: sessions in those worktrees resolve to the repository's store. */
+  localShadowed: boolean;
+  /** The store sessions in the root's worktree actually use, when the root is a linked worktree and that store is another one. */
+  shadowedBy: string | null;
 }
 
 function readWorkspaceFacts(ctx: CommandContext): WorkspaceFacts {
@@ -135,8 +139,11 @@ function readWorkspaceFacts(ctx: CommandContext): WorkspaceFacts {
         return false;
       }
     })
-    .map((entry) => entry.root);
-  return { resolved, commonDir, linked, local };
+    .map((entry) => resolve(entry.root));
+  const localShadowed = local.length > 0 && local.every((root) => resolveWorkspace(root).origin === "repository");
+  const atRoot = ctx.literalRoot ? resolved : resolveWorkspace(ctx.paths.root);
+  const shadowedBy = atRoot.worktree !== null && atRoot.store !== null && pathKey(atRoot.store) !== storeKey ? atRoot.store : null;
+  return { resolved, commonDir, linked, local, localShadowed, shadowedBy };
 }
 
 interface Facts {
@@ -258,18 +265,23 @@ export function buildChecks(ctx: CommandContext, facts: Facts, hostDebug: string
   }
 
   // workspace (rc.5 §3): the store and the checkout doctor looked at, and the repository's linked worktrees
-  const { resolved, linked, local } = facts.workspace;
+  const { resolved, linked, local, localShadowed, shadowedBy } = facts.workspace;
   const checkout = resolved.worktree ?? repositoryOf(resolved)?.main ?? "not a git checkout";
   checks.push({
     id: "store.workspace",
-    status: "info",
-    summary: `store ${ctx.paths.root}; checkout ${checkout}; ${pluralize(linked.length, "linked worktree")}${resolved.worktree !== null && resolved.main === null ? "; no main checkout" : ""}`,
+    status: shadowedBy === null ? "info" : "warn",
+    summary: `store ${ctx.paths.root}; checkout ${checkout}; ${pluralize(linked.length, "linked worktree")}${resolved.worktree !== null && resolved.main === null ? "; no main checkout" : ""}${shadowedBy === null ? "" : `; sessions in ${checkout} use the store ${shadowedBy}, not this one`}`,
   });
   if (local.length > 0) {
+    const fate = localShadowed
+      ? "ignored while the repository has a store, deleted with the worktree"
+      : local.length === 1
+        ? "used only by sessions in that worktree, deleted with the worktree"
+        : "each used only by sessions in its worktree, deleted with the worktree";
     checks.push({
       id: "store.worktree_local",
       status: "warn",
-      summary: `${pluralize(local.length, "linked worktree holds its", "linked worktrees hold their")} own ${HARNESS_DIR_NAME}/: ignored while the repository has a store, deleted with the worktree`,
+      summary: `${pluralize(local.length, "linked worktree holds its", "linked worktrees hold their")} own ${HARNESS_DIR_NAME}/: ${fate}`,
       detail: local,
     });
   }
@@ -485,9 +497,14 @@ async function applyFixes(ctx: CommandContext, facts: Facts): Promise<string[]> 
     const diff = compareRegistration(manifest, facts.settings.entries);
     const nodeGone = !existsSync(manifest.node);
     const scriptGone = !existsSync(manifest.hook_script);
-    const hookScript = flagString(ctx.args, "hook-script") ?? ctx.seams.hookScript ?? (scriptGone ? resolveHookScript() : manifest.hook_script);
+    const hookScriptFlag = flagString(ctx.args, "hook-script");
+    const hookScript = hookScriptFlag ?? ctx.seams.hookScript ?? (scriptGone ? resolveHookScript() : manifest.hook_script);
+    // D17, as in `hm install`: a default script (the seam counts as one) inside a linked worktree is never registered.
+    const inWorktree = hookScriptFlag === null && hookScript !== manifest.hook_script ? hookScriptInWorktree(ctx.workspace, hookScript) : null;
     if (nodeGone || scriptGone || diff.missing.length > 0 || diff.mismatched.length > 0 || diff.duplicates.length > 0) {
-      if (!existsSync(hookScript)) {
+      if (inWorktree !== null) {
+        fixes.push(`not re-pointing the hooks: ${inWorktree.message} (${inWorktree.hint})`);
+      } else if (!existsSync(hookScript)) {
         fixes.push(`cannot re-point the hooks: no hook script at ${hookScript} (run npm run build or pass --hook-script)`);
       } else {
         const spec: HookCommandSpec = { execPath: ctx.execPath, hookScript, form: manifest.hook_form, shell: manifest.shell };

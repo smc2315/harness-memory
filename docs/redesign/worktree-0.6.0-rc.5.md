@@ -223,7 +223,8 @@ Not canonical, as today:
 ### 2.4 Path tools take their ref from the target
 
 For path tools the scope ref becomes the canonical target itself, passed through the filters refs have today
-(outside the store root: no ref; `..` segments; glob tails; the 256-character cap; credential redaction). Today the
+(outside the store root: no ref; a colon other than a drive letter's, such as a URL or `host:path`: no ref, as in
+rc.4; `..` segments; glob tails; the 256-character cap; credential redaction). Today the
 raw path string is tokenised again, and the delimiters include the space, parentheses and brackets: `C:/Users/John
 Doe/repo/src/a.ts` yields the bogus ref `Doe/repo/src/a.ts`, and `app/(auth)/[id]/page.tsx` yields `app`. This is
 the same function and the same line of behaviour, so it is fixed here instead of touching the code twice.
@@ -271,9 +272,12 @@ anywhere else replaces only the database file, as today, and takes its root from
   repository's: the directory Claude Code actually uses.
 - **`hm status`** adds `workspace <name>` when linked. **`hm doctor`** adds:
   - `store.workspace` (info): the store root, the current checkout, the number of linked worktrees, and "no main
-    checkout" for bare and separate-git-dir layouts;
+    checkout" for bare and separate-git-dir layouts. As built: a warning when the root doctor looks at is a linked
+    worktree whose sessions resolve to another store (`--root <worktree>` on a shadowed worktree-local store),
+    naming the store those sessions use;
   - `store.worktree_local` (warn): linked worktrees that contain their own `.harness-memory/`, with their paths:
-    ignored while the repository has a store, deleted with the worktree;
+    ignored while the repository has a store, deleted with the worktree. As built: while the repository has no
+    store, the summary says instead that each is used only by sessions in its worktree;
   - `hooks.worktree_reach` (§5);
   - `scope.worktree_prefixed` (§2.5).
 

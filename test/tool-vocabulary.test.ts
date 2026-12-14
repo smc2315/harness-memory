@@ -248,6 +248,11 @@ describe("pathTargetRef (§2.4)", () => {
   test.each(["C:/other/x.ts", "/abs/x.ts", "~/x.ts", "../x.ts", "a/../b.ts", "**/*.ts", "", ".", "///", `src/${"a".repeat(300)}.ts`])("%s has no ref", (target) =>
     expect(pathTargetRef(target)).toBeNull()
   );
+  // A colon other than a drive letter's (a URL, `host:path`) marks a target that is not a repository path, as in rc.4 (m5).
+  test.each(["https://example.com/x/y.ts", "host:path", "server:src/a.ts", "src/a.ts:12"])("%s (a foreign colon) has no ref", (target) => expect(pathTargetRef(target)).toBeNull());
+  test("a URL in file_path is kept as the target but gives no ref (m5)", () => {
+    expect(pickTarget("edit", { file_path: "https://example.com/x/y.ts" })).toMatchObject({ target: "https:/example.com/x/y.ts", scopeRefs: [] });
+  });
   test("a target the credential redaction would change has no ref", () => {
     // assembled at runtime (GitHub push protection), like the fixtures in test/core-signals.test.ts
     const secret = ["sk", "live", "51Hqabcdefghijklmnopqrstuvwxyz"].join("_");

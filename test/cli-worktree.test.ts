@@ -85,6 +85,13 @@ describe("commands run from a linked worktree (rc.5 §3)", () => {
     expect(result.json<{ target: { target: string; scopeRefs: string[] } }>().target).toMatchObject({ target: "pnpm-lock.yaml", scopeRefs: ["pnpm-lock.yaml"] });
   });
 
+  test("hm memory:why --root <main> from outside the repository evaluates a worktree path as the hook would (m1)", async () => {
+    const outside = join(dirname(project.root), "elsewhere");
+    mkdirSync(outside, { recursive: true });
+    const result = await runHmAt(project, outside, ["memory:why", "--root", project.root, "--tool", "Edit", "--target", join(wt, "src", "a.ts"), "--json"], clockOptions(CLI_NOW));
+    expect(result.json<{ target: { target: string; scopeRefs: string[] } }>().target).toMatchObject({ target: "src/a.ts", scopeRefs: ["src/a.ts"] });
+  });
+
   test("hm doctor from a worktree checks the repository's store and names the worktree as the checkout", async () => {
     const report = (await runHmAt(project, wt, ["doctor", "--json"], clockOptions(CLI_NOW))).json<DoctorReport>();
     expect(report.root).toBe(project.root);

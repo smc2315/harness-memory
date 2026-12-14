@@ -253,7 +253,8 @@ export async function runMemoryWhy(ctx: CommandContext): Promise<number> {
       toolInput = synthesizeToolInput(canonical, target);
     }
     // A path in any checkout of the store's repository is evaluated as the main checkout's (§2.3); no worktree cache (D8).
-    const ws = resolveWorkspace(ctx.cwd);
+    // A literal --root / --db names the store: its own workspace gives the checkouts, as in `hm doctor` (the cwd may be anywhere).
+    const ws = ctx.literalRoot ? resolveWorkspace(ctx.paths.root) : resolveWorkspace(ctx.cwd);
     const root = ws.store !== null && pathKey(ws.store) === pathKey(ctx.paths.root) ? buildPathContext(ctx.paths.root, ws) : ctx.paths.root;
     const picked = pickTarget(canonical, toolInput, { dialect: shellDialect, root });
     const now = ctx.clock();

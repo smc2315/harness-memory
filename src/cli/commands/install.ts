@@ -21,7 +21,7 @@ import { DEFAULT_CONFIG, loadConfig, mergeConfig, type HarnessConfig } from "../
 import { EXIT_CODES } from "../../core/errors";
 import { HARNESS_DIR_NAME, pathKey, resolvePaths, stateDirectories, TARGET_USER_VERSION, type HarnessPaths } from "../../core/paths";
 import type { AutonomyLevel, MemoryType, ProbeResult } from "../../core/vocabulary";
-import { resolveWorkspace } from "../../core/workspace";
+import { resolveWorkspace, type Workspace } from "../../core/workspace";
 import { META_KEYS, MetaRepository } from "../../db/repositories/meta";
 import type { Store } from "../../db/store";
 import { normalizeProbe, selectProvider, writeProbeCache, type ExtractionProvider } from "../../dream/extract/providers";
@@ -125,6 +125,26 @@ function isWithin(path: string, dir: string): boolean {
   const key = pathKey(path);
   const base = pathKey(dir);
   return key === base || key.startsWith(base.endsWith("/") ? base : `${base}/`);
+}
+
+/**
+ * D17: the registered hook script serves every checkout, so a default script (not the `--hook-script` flag; the test
+ * seam counts as the default) inside a linked worktree that has a main checkout would die with that worktree. Returns
+ * the reason when that holds for `workspace` (the cwd's), else null. `hm install` refuses; `hm doctor --fix` does not re-point.
+ */
+export function hookScriptInWorktree(workspace: Workspace, hookScript: string): { message: string; hint: string } | null {
+  if (
+    workspace.worktree === null ||
+    workspace.main === null ||
+    !(workspace.origin === "repository" || workspace.origin === "fork" || workspace.origin === "none") ||
+    !isWithin(hookScript, workspace.worktree)
+  ) {
+    return null;
+  }
+  return {
+    message: `the hook script ${hookScript} is inside the worktree ${workspace.worktree}; it would be registered for every checkout and is deleted with the worktree`,
+    hint: "install harness-memory outside the worktree, or pass --hook-script <path>",
+  };
 }
 
 /**
@@ -501,19 +521,8 @@ async function install(ctx: CommandContext): Promise<number> {
     if (!existsSync(file)) warnings.push(`${name} bundle missing next to the hook script: ${file}`);
   }
   // D17: the registered script serves every checkout; one inside a worktree dies with it. Only --hook-script overrides.
-  const workspace = ctx.workspace;
-  if (
-    hookScriptFlag === null &&
-    workspace.worktree !== null &&
-    workspace.main !== null &&
-    (workspace.origin === "repository" || workspace.origin === "fork" || workspace.origin === "none") &&
-    isWithin(hookScript, workspace.worktree)
-  ) {
-    throw new CliInputError(
-      `the hook script ${hookScript} is inside the worktree ${workspace.worktree}; it would be registered for every checkout and is deleted with the worktree`,
-      { exitCode: EXIT_CODES.error, hint: "install harness-memory outside the worktree, or pass --hook-script <path>" }
-    );
-  }
+  const inWorktree = hookScriptFlag === null ? hookScriptInWorktree(ctx.workspace, hookScript) : null;
+  if (inWorktree !== null) throw new CliInputError(inWorktree.message, { exitCode: EXIT_CODES.error, hint: inWorktree.hint });
   if (PER_VERSION_PATH.test(hookScript)) {
     warnings.push(
       `hook script path changes when the package is upgraded (pnpm, npx and yarn's .yarn/ layout keep one directory per version): run \`hm install --host claude\` again after upgrading harness-memory, or \`hm doctor --fix\` once the hooks report a missing script`

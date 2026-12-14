@@ -7,7 +7,7 @@
  */
 
 import { compileSignature } from "../../activation/signature";
-import { extractScopeRefs, pathTargetRef, toolGlobMatches } from "../../activation/tool-vocabulary";
+import { extractScopeRefs, isPathToolFamily, pathTargetRef, toolGlobMatches } from "../../activation/tool-vocabulary";
 import { SHELL_DIALECTS, toolFamily, type ProvenanceRelation, type ShellDialect, type TriggerSignature } from "../../core/vocabulary";
 import type { ProvenanceRecord } from "../../db/repositories/provenance";
 import { signatureSupported, type EvidenceToolLine, type SignatureEvidence } from "../../dream/extract/validate";
@@ -88,11 +88,13 @@ export function excerptEvidence(excerpts: readonly string[]): SignatureEvidence 
   return { toolLines, promptText, promptFlagged };
 }
 
-const PATH_FAMILIES: ReadonlySet<string> = new Set(["edit", "write", "read", "glob", "grep"]);
-
-/** The refs the hook stored for the line: a path tool's digest is its one ref (§2.4), any other tool's are extracted. */
+/**
+ * The refs the hook stored for the line: a path tool's digest is its one ref (§2.4), any other tool's are extracted.
+ * A path tool called without a path (Grep, Glob) stored its JSON input as the digest and no ref.
+ */
 function excerptScopeRefs(tool: string, text: string): string[] {
-  if (!PATH_FAMILIES.has(toolFamily(tool))) return extractScopeRefs(text);
+  if (!isPathToolFamily(toolFamily(tool))) return extractScopeRefs(text);
+  if (text.startsWith("{")) return [];
   const ref = pathTargetRef(text);
   return ref === null ? [] : [ref];
 }

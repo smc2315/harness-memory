@@ -188,6 +188,11 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
     expect(excerptEvidence(["e4 [tool_ok] edit: C:/elsewhere/x.ts → ok"]).toolLines[0]?.scope_refs).toEqual([]);
   });
 
+  test("a Grep or Glob line without a path stored its JSON input as the digest and no ref: the audit derives none either (m4)", () => {
+    expect(excerptEvidence(['e4 [tool_ok] grep: {"pattern":"TODO","glob":"src/a.ts"} → ok']).toolLines[0]?.scope_refs).toEqual([]);
+    expect(excerptEvidence(['e5 [tool_fail] glob class=other sig=x input: {"pattern":"src/**/x.ts"} error: none']).toolLines[0]?.scope_refs).toEqual([]);
+  });
+
   test("excerptEvidence rebuilds V13's evidence: every tool excerpt a tool line, the first prompt excerpt the prompt leg with its flags", () => {
     const evidence = excerptEvidence([PROMPT_EXCERPT, FAIL_EXCERPT, EDIT_EXCERPT, FIRED_EXCERPT, "e1 [prompt] correction=0 remember=0 a later prompt"]);
     expect(evidence.toolLines).toHaveLength(2);
