@@ -2,7 +2,7 @@
  * In-process hook runs with synthetic Claude Code stdin against a fixture snapshot (plan §4 B2 tests).
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -15,12 +15,13 @@ import { parseHookLogLine } from "../src/cli/lib/hooks-log";
 import { normalizeClaudeCode, renderClaudeCode } from "../src/adapters/hosts/claude-code";
 import type { EpisodeDescriptor } from "../src/core/episode-types";
 import type { ClaudeCodeHookStdin, NormalizedHookInput } from "../src/core/hook-types";
-import { LEDGER_LIMITS, type FiredLine, type PromptLine, type ToolFailLine, type ToolOkLine } from "../src/core/ledger-types";
+import { LEDGER_LIMITS, type FiredLine, type PromptLine, type SessionState, type ToolFailLine, type ToolOkLine } from "../src/core/ledger-types";
 import { episodeId } from "../src/core/ids";
 import { resolveWorkspace } from "../src/core/workspace";
 import { appendLedgerLine } from "../src/dream/ledger";
 import { main } from "../src/hook";
-import { assistantLine } from "./helpers/ledger-fixture";
+import { readSessionState, sessionMoved, writeSessionState } from "../src/adapters/session-state";
+import { assistantLine, promptLine } from "./helpers/ledger-fixture";
 import { writeLinkedWorktree } from "./helpers/worktree-fixture";
 import {
   bashStdin,
@@ -905,6 +906,85 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
       expect(readdirSync(fixture.paths.stateDir).filter((name) => name.startsWith("worktrees-"))).toEqual([]); // a fork builds no worktree list
     } finally {
       rmSync(origin, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("hook idle sweep (rc.5 §4.2)", () => {
+  const OTHER = "other-session";
+  const TWO_HOURS_AGO = new Date(Date.parse(FIXTURE_NOW) - 2 * 60 * 60 * 1000);
+  let fixture: HarnessFixture;
+  let recording: RecordingRuntime;
+
+  async function run(stdin: ClaudeCodeHookStdin): Promise<HookResult> {
+    const input = normalize(stdin);
+    return runHook(input.event, input, recording.runtime);
+  }
+
+  beforeEach(() => {
+    fixture = createHarnessFixture({ memories: ALL_MEMORIES });
+    recording = recordingRuntime(fixture);
+  });
+
+  afterEach(() => {
+    fixture.cleanup();
+  });
+
+  async function openIdleTurn(): Promise<void> {
+    await run(claudeStdin(fixture, "UserPromptSubmit", { session_id: OTHER, prompt: "run the tests", prompt_id: "p-idle" }));
+    await run(claudeStdin(fixture, "PostToolUse", { session_id: OTHER, tool_name: "Bash", tool_input: { command: "npm run lint" }, tool_use_id: "t-idle", tool_response: "ok" }));
+    utimesSync(fixture.ledgerPath(OTHER), TWO_HOURS_AGO, TWO_HOURS_AGO);
+  }
+
+  test("SessionStart closes another session's turn that has been idle for over an hour", async () => {
+    await openIdleTurn();
+    const result = await run(claudeStdin(fixture, "SessionStart", { source: "startup" }));
+    expect(result.detail.idle_closed).toBe(1);
+    expect(fixture.queueFiles()).toHaveLength(1);
+    expect(fixture.readLedger(OTHER).at(-1)).toMatchObject({ kind: "marker", marker: "idle_close" });
+  });
+
+  test.each([
+    ["its state was rewritten", (file: string) => writeSessionState(file, { ...readSessionState(file)!, updated_at: "2026-11-08T11:59:59.000Z" })],
+    ["its ledger grew", () => appendLedgerLine(fixture.ledgerPath(OTHER), promptLine("back again", { turn_key: "p-idle" }))],
+  ])("a session that resumes during the sweep keeps its turn (%s)", async (_name, resume) => {
+    await openIdleTurn();
+    let after: SessionState | null = null;
+    const runtime = createRuntime(fixture.paths, fixture.config, {
+      clock: () => FIXTURE_NOW,
+      spawnWorker: null,
+      beforeIdleClose: (file) => {
+        resume(file);
+        after = readSessionState(file);
+      },
+    });
+    const input = normalize(claudeStdin(fixture, "SessionStart", { source: "startup" }));
+    const result = await runHook(input.event, input, runtime);
+    expect(result.detail.idle_closed).toBe(0);
+    expect(fixture.queueFiles()).toEqual([]);
+    expect(fixture.readState(OTHER)).toEqual(after);
+    expect(fixture.readLedger(OTHER).some((line) => line.kind === "marker" && line.marker === "idle_close")).toBe(false);
+  });
+
+  test("sessionMoved: untouched is false; a rewritten or missing state file, a missing ledger or another ledger size is true", async () => {
+    await openIdleTurn();
+    const state = fixture.readState(OTHER)!; // any valid SessionState
+    const dir = mkdtempSync(join(tmpdir(), "hm-moved-"));
+    try {
+      const file = join(dir, "s.json");
+      const ledger = join(dir, "s.jsonl");
+      writeSessionState(file, state);
+      writeFileSync(ledger, "x\n");
+      const size = statSync(ledger).size;
+      expect(sessionMoved(file, ledger, state, size)).toBe(false);
+      expect(sessionMoved(file, ledger, state, size + 1)).toBe(true);
+      expect(sessionMoved(file, join(dir, "missing.jsonl"), state, size)).toBe(true);
+      writeSessionState(file, { ...state, updated_at: "2026-11-08T11:59:59.000Z" });
+      expect(sessionMoved(file, ledger, state, size)).toBe(true);
+      rmSync(file);
+      expect(sessionMoved(file, ledger, state, size)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -67,6 +67,7 @@ import {
   listStateFiles,
   queueHasFiles,
   readSessionState,
+  sessionMoved,
   writeQueueFile,
   writeSessionState,
 } from "./session-state";
@@ -83,6 +84,8 @@ export interface HookRuntime {
   dense: DenseClient | null;
   /** The resolved workspace of this call (null: unresolved, today's behaviour). */
   workspace: Workspace | null;
+  /** Test seam: called with the state file right before the idle sweep re-checks and writes (null in production). */
+  beforeIdleClose: ((stateFile: string) => void) | null;
 }
 
 export interface HookResult {
@@ -115,7 +118,7 @@ const NOTIFY_MAX_CHARS = 1_000;
 export function createRuntime(
   paths: HarnessPaths,
   config: HarnessConfig,
-  options: { clock?: () => string; spawnWorker?: SpawnWorkerFn | null; dense?: DenseClient | null; workspace?: Workspace | null } = {}
+  options: { clock?: () => string; spawnWorker?: SpawnWorkerFn | null; dense?: DenseClient | null; workspace?: Workspace | null; beforeIdleClose?: (stateFile: string) => void } = {}
 ): HookRuntime {
   const useHelper = config.before_model.dense === "helper" && config.embeddings.enabled;
   return {
@@ -125,6 +128,7 @@ export function createRuntime(
     spawnWorker: options.spawnWorker === undefined ? defaultSpawnWorker : options.spawnWorker,
     dense: options.dense === undefined ? (useHelper ? createDenseClient(paths, { timeoutMs: config.before_model.dense_timeout_ms }) : null) : options.dense,
     workspace: options.workspace ?? null,
+    beforeIdleClose: options.beforeIdleClose ?? null,
   };
 }
 
@@ -242,6 +246,8 @@ interface CloseSegmentParams {
   now: string;
   /** End of the segment; defaults to the current ledger size. */
   eof?: number;
+  /** Called after the descriptor is built, before anything is written; false → nothing is written, null is returned. */
+  guard?: () => boolean;
 }
 
 interface ClosedSegment {
@@ -287,6 +293,7 @@ function closeSegment(params: CloseSegmentParams): ClosedSegment | null {
     correctionFor: state.correction_for ?? null,
     contextLines,
   });
+  if (params.guard !== undefined && !params.guard()) return null;
   const file = writeQueueFile(params.paths, descriptor);
   const nextState: SessionState = {
     ...state,
@@ -435,6 +442,10 @@ function sweepIdleTurns(ctx: SessionContext, runtime: HookRuntime): number {
         closeReason: "idle",
         now: ctx.now,
         eof: size,
+        guard: () => {
+          runtime.beforeIdleClose?.(file);
+          return !sessionMoved(file, ledger, state, size);
+        },
       });
       if (result === null) continue;
       const marker: MarkerLine = { kind: "marker", ts: ctx.now, seq: makeSeq(ctx.nowMs), turn_key: state.turn_key, marker: "idle_close" };
