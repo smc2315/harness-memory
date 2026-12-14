@@ -42,6 +42,7 @@ import {
 } from "../core/ledger-types";
 import { ledgerFile, notifyFile, sessionKey as computeSessionKey, stateFile, TARGET_USER_VERSION, type HarnessPaths } from "../core/paths";
 import { detectPermissionGrant } from "../core/signals";
+import type { Workspace } from "../core/workspace";
 import type { CloseReason, Delivery, Enforcement, HookDecision, HookEvent, Host } from "../core/vocabulary";
 import { buildEpisodeDescriptor, isEligibleForExtraction } from "../dream/episode";
 import {
@@ -80,6 +81,8 @@ export interface HookRuntime {
   spawnWorker: SpawnWorkerFn | null;
   /** Dense retrieval through the embedding helper; null = lexical only. */
   dense: DenseClient | null;
+  /** The resolved workspace of this call (null: unresolved, today's behaviour). */
+  workspace: Workspace | null;
 }
 
 export interface HookResult {
@@ -112,7 +115,7 @@ const NOTIFY_MAX_CHARS = 1_000;
 export function createRuntime(
   paths: HarnessPaths,
   config: HarnessConfig,
-  options: { clock?: () => string; spawnWorker?: SpawnWorkerFn | null; dense?: DenseClient | null } = {}
+  options: { clock?: () => string; spawnWorker?: SpawnWorkerFn | null; dense?: DenseClient | null; workspace?: Workspace | null } = {}
 ): HookRuntime {
   const useHelper = config.before_model.dense === "helper" && config.embeddings.enabled;
   return {
@@ -121,6 +124,7 @@ export function createRuntime(
     clock: options.clock ?? (() => new Date().toISOString()),
     spawnWorker: options.spawnWorker === undefined ? defaultSpawnWorker : options.spawnWorker,
     dense: options.dense === undefined ? (useHelper ? createDenseClient(paths, { timeoutMs: config.before_model.dense_timeout_ms }) : null) : options.dense,
+    workspace: options.workspace ?? null,
   };
 }
 

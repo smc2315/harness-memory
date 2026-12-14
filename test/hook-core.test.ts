@@ -2,7 +2,7 @@
  * In-process hook runs with synthetic Claude Code stdin against a fixture snapshot (plan §4 B2 tests).
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -20,6 +20,7 @@ import { episodeId } from "../src/core/ids";
 import { appendLedgerLine } from "../src/dream/ledger";
 import { main } from "../src/hook";
 import { assistantLine } from "./helpers/ledger-fixture";
+import { writeLinkedWorktree } from "./helpers/worktree-fixture";
 import {
   bashStdin,
   claudeStdin,
@@ -836,6 +837,79 @@ describe("hook main (process wrapper)", () => {
       },
     };
   }
+
+  test("a session in a sibling worktree uses the repository's store", async () => {
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      const { printed, overrides } = io(writeStdin({ root: wt }, ".env", "SECRET=1", { cwd: wt }));
+      const outcome = await main(["pre-tool"], { ...overrides, cwd: () => wt });
+      expect(printed).toHaveLength(1);
+      expect(outcome.result).not.toBeNull();
+      expect(readFileSync(fixture.paths.hooksLog, "utf8").trim().split("\n")).toHaveLength(1);
+      expect(existsSync(join(wt, ".harness-memory"))).toBe(false);
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  test("a session in a nested worktree uses the repository's store", async () => {
+    const wt = writeLinkedWorktree(fixture.root, join(fixture.root, ".claude", "worktrees", "n"));
+    const outcome = await main(["session-start"], { ...io(claudeStdin({ root: wt }, "SessionStart", { cwd: wt, source: "startup" })).overrides, cwd: () => wt });
+    expect(outcome.result).not.toBeNull();
+    expect(readdirSync(fixture.paths.ledgerDir).length).toBeGreaterThan(0);
+  });
+
+  test("a store at the worktree root is ignored while the repository has one", async () => {
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      mkdirSync(join(wt, ".harness-memory"), { recursive: true });
+      await main(["session-start"], { ...io(claudeStdin({ root: wt }, "SessionStart", { cwd: wt, source: "startup" })).overrides, cwd: () => wt });
+      expect(readdirSync(join(wt, ".harness-memory"))).toEqual([]);
+      expect(readFileSync(fixture.paths.hooksLog, "utf8")).toContain(" session-start ");
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  test("the process cwd is the fallback when stdin cwd has no store", async () => {
+    const outcome = await main(["pre-tool"], io(bashStdin(fixture, "npm test", { cwd: `${fixture.root}-elsewhere` })).overrides);
+    expect(outcome.result).not.toBeNull();
+  });
+
+  // Review Focus 2
+  test("a stdin cwd that no longer exists resolves through its ancestors, then falls back, and never throws", async () => {
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      const deep = await main(["pre-tool"], { ...io(bashStdin(fixture, "npm test", { cwd: join(wt, "removed", "deeper") })).overrides, cwd: () => wt });
+      expect(deep.result).not.toBeNull();
+      const gone = io(bashStdin(fixture, "npm test", { cwd: join(`${fixture.root}-gone`, "x") }));
+      const outcome = await main(["pre-tool"], gone.overrides);
+      expect(gone.printed).toHaveLength(1);
+      expect(outcome.result).not.toBeNull();
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  test("the user-level directory is not a project store, however it is spelled", async () => {
+    const home = join(fixture.root, "home");
+    mkdirSync(join(home, ".harness-memory"), { recursive: true });
+    mkdirSync(join(home, "proj"));
+    const saved = process.env.HARNESS_MEMORY_HOME;
+    const spelled = join(home, ".harness-memory");
+    process.env.HARNESS_MEMORY_HOME = process.platform === "win32" ? spelled.toUpperCase() : spelled;
+    try {
+      const { printed, overrides } = io(bashStdin(fixture, "npm test", { cwd: join(home, "proj") }));
+      const outcome = await main(["pre-tool"], overrides);
+      expect(printed).toHaveLength(1);
+      expect(outcome.result).not.toBeNull();
+      expect(readdirSync(join(home, ".harness-memory"))).toEqual([]);
+      expect(readFileSync(fixture.paths.hooksLog, "utf8").trim().split("\n")).toHaveLength(1);
+    } finally {
+      if (saved === undefined) delete process.env.HARNESS_MEMORY_HOME;
+      else process.env.HARNESS_MEMORY_HOME = saved;
+    }
+  });
 
   test("prints exactly one JSON object for PreToolUse and logs one line", async () => {
     const { printed, overrides } = io(writeStdin(fixture, ".env", "SECRET=1"));

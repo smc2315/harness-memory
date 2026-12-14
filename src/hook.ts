@@ -12,7 +12,8 @@ import { appendHookLog, describeError, readStdin, writeStdout } from "./adapters
 import { isHookEvent, normalizeClaudeCode, parseClaudeCodeStdin, renderClaudeCode, SILENT_EVENTS } from "./adapters/hosts/claude-code";
 import { loadConfig } from "./core/config";
 import type { HookRunSummary, HookStdout } from "./core/hook-types";
-import { findInstalledRoot, resolvePaths, userHarnessDir, type HarnessPaths } from "./core/paths";
+import { isUserLevelDir, resolvePaths, type HarnessPaths } from "./core/paths";
+import { resolveWorkspace, type Workspace } from "./core/workspace";
 import type { HookEvent } from "./core/vocabulary";
 
 export interface HookMainIo {
@@ -43,11 +44,6 @@ const defaultIo: HookMainIo = {
     appendHookLog(paths, summary, { debug: options.debug, detail, maxBytes: options.max_bytes, rotations: options.rotations, now: options.now }),
 };
 
-/** `~/.harness-memory` holds the model cache and the worker cwd, never a project install (spec §3.2). */
-function isUserLevelRoot(root: string): boolean {
-  return resolvePaths(root).dir === userHarnessDir();
-}
-
 /** Runs one hook invocation end to end. Resolves (never rejects) with what was printed. */
 export async function main(argv: readonly string[], overrides: Partial<HookMainIo> = {}): Promise<HookMainOutcome> {
   const io: HookMainIo = { ...defaultIo, ...overrides };
@@ -65,9 +61,10 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
 
   let paths: HarnessPaths | null = null;
   let logConfig = { debug: io.env.HARNESS_MEMORY_DEBUG === "1", max_bytes: 5 * 1024 * 1024, rotations: 3 };
-  const installedRoot = (cwd: string): string | null => {
-    const root = findInstalledRoot(cwd);
-    return root === null || isUserLevelRoot(root) ? null : root;
+  /** The workspace whose store serves `cwd`; the user-level directory is never a project store (spec §3.2). */
+  const locate = (cwd: string): Workspace | null => {
+    const ws = resolveWorkspace(cwd);
+    return ws.store === null || isUserLevelDir(resolvePaths(ws.store).dir) ? null : ws;
   };
   const logFailure = (event: HookEvent, status: HookRunSummary["status"], detail: unknown): void => {
     if (paths === null) return;
@@ -87,8 +84,8 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
     const raw = await io.readStdin();
     const stdin = parseClaudeCodeStdin(raw);
     if (stdin === null) {
-      const root = installedRoot(io.cwd());
-      if (root !== null) paths = resolvePaths(root);
+      const ws = locate(io.cwd());
+      if (ws !== null) paths = resolvePaths(ws.store!);
       logFailure(argvEvent ?? "pre-tool", "bad_stdin", { bytes: raw.length });
       return { stdout: emit({}), result: null };
     }
@@ -96,13 +93,13 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
     const input = normalizeClaudeCode(stdin, argvEvent);
     if (input === null) return { stdout: emit({}), result: null };
 
-    const root = installedRoot(input.cwd) ?? installedRoot(io.cwd());
-    if (root === null) return { stdout: emit({}), result: null };
-    paths = resolvePaths(root);
+    const ws = locate(input.cwd) ?? locate(io.cwd());
+    if (ws === null) return { stdout: emit({}), result: null };
+    paths = resolvePaths(ws.store!);
     const config = loadConfig(paths.config);
     logConfig = { debug: logConfig.debug || config.log.debug, max_bytes: config.log.max_bytes, rotations: config.log.rotations };
 
-    const runtime = createRuntime(paths, config, { clock: io.clock, spawnWorker: io.spawnWorker, dense: io.dense });
+    const runtime = createRuntime(paths, config, { clock: io.clock, spawnWorker: io.spawnWorker, dense: io.dense, workspace: ws });
     const result = await runHook(input.event, input, runtime);
     const output = renderClaudeCode(result);
     const printed = SILENT_EVENTS.has(input.event) ? null : (output ?? {});
