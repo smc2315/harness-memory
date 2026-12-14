@@ -1,16 +1,18 @@
 /**
  * `hm` run from a linked worktree (rc.5 §3): the repository's store, a one-line workspace notice on stderr, a
  * `workspace` object on JSON results, the status line's `| workspace <label>`, the not-installed hint naming the
- * main checkout, `hm import`'s default file and `hm memory:why --tool` without `--root`.
+ * main checkout, `hm import`'s default file and `hm memory:why --tool` without `--root`; `hm install` installs once per
+ * repository from any checkout (a worktree-local store is reported, never touched) and `hm uninstall` there needs `--root`.
  */
 
-import { existsSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import type { ImportReport } from "../src/cli/commands/import";
+import type { InstallReport } from "../src/cli/commands/install";
 import type { StatusReport } from "../src/cli/commands/status";
-import { createCliProject, runHmAt, type CliProject } from "./helpers/cli-run";
+import { createCliProject, runHm, runHmAt, type CliProject } from "./helpers/cli-run";
 import { CLI_NOW, clockOptions, seedProject } from "./helpers/cli-seed";
 import { writeLinkedWorktree } from "./helpers/worktree-fixture";
 
@@ -80,5 +82,113 @@ describe("commands run from a linked worktree (rc.5 §3)", () => {
   test("hm memory:why --tool finds the store and the canonical target without --root (Task 5's call, minus --root)", async () => {
     const result = await runHmAt(project, wt, ["memory:why", "--tool", "Edit", "--target", join(wt, "pnpm-lock.yaml"), "--json"], clockOptions(CLI_NOW));
     expect(result.json<{ target: { target: string; scopeRefs: string[] } }>().target).toMatchObject({ target: "pnpm-lock.yaml", scopeRefs: ["pnpm-lock.yaml"] });
+  });
+});
+
+const INSTALL = ["install", "--host", "claude", "--skip-probe"];
+
+/** An unseeded project (no store anywhere) and a linked worktree beside it. */
+let fresh: CliProject;
+let fwt: string;
+
+function useFreshProject(): void {
+  beforeEach(() => {
+    fresh = createCliProject();
+    fwt = writeLinkedWorktree(fresh.root, join(dirname(fresh.root), "project-wt"));
+  });
+  afterEach(() => {
+    fresh.cleanup();
+  });
+}
+
+describe("hm install from a linked worktree", () => {
+  useFreshProject();
+
+  test("no store anywhere: installs at the main checkout and names both directories", async () => {
+    const result = await runHmAt(fresh, join(fwt), [...INSTALL, "--json"], clockOptions(CLI_NOW));
+    const report = result.json<InstallReport>();
+    expect(result.code).toBe(0);
+    expect(report).toMatchObject({ root: fresh.root, worktree: fwt, fork: null, settings_file: join(fresh.root, ".claude", "settings.local.json") });
+    expect(existsSync(fresh.paths.db)).toBe(true);
+    expect(existsSync(join(fwt, ".harness-memory"))).toBe(false);
+    expect(existsSync(join(fwt, ".claude"))).toBe(false);
+    expect(JSON.parse(readFileSync(fresh.paths.manifest, "utf8"))).toMatchObject({ root: fresh.root });
+    const text = await runHmAt(fresh, fwt, INSTALL, clockOptions(CLI_NOW));
+    expect(text.stdout).toContain(fresh.root);
+    expect(text.stdout).toMatch(new RegExp(`worktree\\s+.*project-wt`));
+  });
+
+  test("a fork at the worktree root is reported with the commands that reach it, and never touched", async () => {
+    mkdirSync(join(fwt, ".harness-memory"), { recursive: true });
+    writeFileSync(join(fwt, ".harness-memory", "memory.sqlite"), "fork-bytes");
+    const result = await runHmAt(fresh, fwt, [...INSTALL, "--json"], clockOptions(CLI_NOW));
+    expect(result.json<InstallReport>()).toMatchObject({
+      root: fresh.root,
+      fork: { path: join(fwt, ".harness-memory"), commands: [`hm memory:export --root ${fwt}`, `hm uninstall --purge --root ${fwt}`] },
+    });
+    expect(readFileSync(join(fwt, ".harness-memory", "memory.sqlite"), "utf8")).toBe("fork-bytes");
+    expect(readdirSync(join(fwt, ".harness-memory"))).toEqual(["memory.sqlite"]);
+  });
+
+  test("the repository already has a store: the install acts on it", async () => {
+    await runHm(fresh, INSTALL, clockOptions(CLI_NOW));
+    const again = await runHmAt(fresh, join(fwt, "."), [...INSTALL, "--json"], clockOptions(CLI_NOW));
+    expect(again.json<InstallReport>()).toMatchObject({ root: fresh.root, worktree: fwt });
+    expect(existsSync(join(fwt, ".harness-memory"))).toBe(false);
+  });
+
+  test.each([
+    ["--root <worktree>", (w: string) => ["--root", w]],
+    ["--root <worktree>/sub", (w: string) => ["--root", join(w, "sub")]],
+    ["--db <worktree>/.harness-memory/memory.sqlite", (w: string) => ["--db", join(w, ".harness-memory", "memory.sqlite")]],
+  ])("%s is refused and names the main checkout", async (_name, flags) => {
+    const result = await runHmAt(fresh, fresh.root, [...INSTALL, ...flags(fwt)], clockOptions(CLI_NOW));
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(fresh.root);
+    expect(existsSync(join(fwt, ".harness-memory"))).toBe(false);
+    expect(existsSync(fresh.paths.dir)).toBe(false);
+  });
+
+  test("refused when the hook script lives inside the worktree; --hook-script overrides", async () => {
+    const local = join(fwt, "node_modules", "harness-memory");
+    cpSync(fresh.packageDir, local, { recursive: true });
+    const script = join(local, "dist", "hook.js");
+    const refused = await runHmAt(fresh, fwt, INSTALL, clockOptions(CLI_NOW, { seams: { hookScript: script } }));
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("--hook-script");
+    expect(existsSync(fresh.paths.dir)).toBe(false);
+    const forced = await runHmAt(fresh, fwt, [...INSTALL, "--hook-script", script, "--json"], clockOptions(CLI_NOW));
+    expect(forced.code).toBe(0);
+    expect(forced.json<InstallReport>().hook_script).toBe(script);
+  });
+});
+
+describe("hm uninstall from a linked worktree", () => {
+  useFreshProject();
+
+  test("without --root it is refused and prints the two explicit commands", async () => {
+    await runHm(fresh, INSTALL, clockOptions(CLI_NOW));
+    const result = await runHmAt(fresh, fwt, ["uninstall"], clockOptions(CLI_NOW));
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(`hm uninstall --root ${fresh.root}`);
+    expect(result.stderr).toContain(`hm uninstall --root ${fwt}`);
+    expect(existsSync(fresh.paths.manifest)).toBe(true);
+  });
+
+  test("--purge --root <worktree> removes only the worktree's directory", async () => {
+    await runHm(fresh, INSTALL, clockOptions(CLI_NOW));
+    mkdirSync(join(fwt, ".harness-memory"), { recursive: true });
+    writeFileSync(join(fwt, ".harness-memory", "memory.sqlite"), "fork-bytes");
+    const result = await runHmAt(fresh, fwt, ["uninstall", "--purge", "--root", fwt], clockOptions(CLI_NOW));
+    expect(result.code).toBe(0);
+    expect(existsSync(join(fwt, ".harness-memory", "memory.sqlite"))).toBe(false);
+    expect(existsSync(fresh.paths.db)).toBe(true);
+    expect(existsSync(fresh.paths.manifest)).toBe(true);
+  });
+
+  test("--root <main> uninstalls the repository's install", async () => {
+    await runHm(fresh, INSTALL, clockOptions(CLI_NOW));
+    expect((await runHmAt(fresh, fwt, ["uninstall", "--root", fresh.root], clockOptions(CLI_NOW))).code).toBe(0);
+    expect(existsSync(fresh.paths.manifest)).toBe(false);
   });
 });

@@ -9,7 +9,7 @@
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { bundledNpmCli, isPreFullAutonomyVersion, planNpmSpawn, type InstallReport } from "../src/cli/commands/install";
@@ -231,7 +231,8 @@ describe("hm install --host claude", () => {
     expect(readJson<InstallManifest>(project.paths.manifest).scope).toBe("user");
   });
 
-  test("follows a worktree's .git pointer to the repository's info/exclude, which uninstall then cleans", async () => {
+  test("install --root <linked worktree> is refused and names the main checkout", async () => {
+    // project.root is a linked worktree of <base>/main: its .git is a pointer file, the worktree entry's commondir names <base>/main/.git
     const main = join(project.root, "..", "main");
     const worktreeGitDir = join(main, ".git", "worktrees", "project");
     mkdirSync(join(main, ".git", "info"), { recursive: true });
@@ -239,11 +240,32 @@ describe("hm install --host claude", () => {
     writeFileSync(join(worktreeGitDir, "commondir"), "../..\n");
     rmSync(join(project.root, ".git"), { recursive: true, force: true });
     writeFileSync(join(project.root, ".git"), `gitdir: ${worktreeGitDir}\n`);
-    const sharedExclude = join(main, ".git", "info", "exclude");
 
-    const result = await runHm(project, ["install", "--host", "claude", "--skip-probe", "--skip-self-test", "--json"]);
+    const result = await runHm(project, INSTALL_ARGS);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(join(dirname(project.root), "main"));
+    expect(existsSync(project.paths.manifest)).toBe(false);
+    expect(existsSync(project.paths.dir)).toBe(false);
+    expect(existsSync(join(main, ".git", "info", "exclude"))).toBe(false);
+  });
+
+  test("a worktree of a bare repository installs in place and follows the pointer to the common directory's exclude file, which uninstall then cleans", async () => {
+    // common directory <base>/bare.git with worktrees/project/{commondir "../..", gitdir}; project.root/.git is the pointer file
+    const bare = join(dirname(project.root), "bare.git");
+    const worktreeGitDir = join(bare, "worktrees", "project");
+    mkdirSync(join(bare, "info"), { recursive: true });
+    mkdirSync(worktreeGitDir, { recursive: true });
+    writeFileSync(join(bare, "config"), "[core]\n\tbare = true\n");
+    writeFileSync(join(worktreeGitDir, "commondir"), "../..\n");
+    writeFileSync(join(worktreeGitDir, "gitdir"), `${project.root}/.git\n`);
+    rmSync(join(project.root, ".git"), { recursive: true, force: true });
+    writeFileSync(join(project.root, ".git"), `gitdir: ${worktreeGitDir}\n`);
+    const sharedExclude = join(bare, "info", "exclude");
+
+    const result = await runHm(project, [...INSTALL_ARGS, "--json"]);
     expect(result.code).toBe(0);
     const report = result.json<InstallReport>();
+    expect(report.root).toBe(project.root);
     expect(report.warnings.filter((warning) => warning.includes(GIT_EXCLUDE_LINE))).toEqual([]);
     expect(report.git_exclude).toEqual({ path: sharedExclude, added: true, already: false });
     expect(readFileSync(sharedExclude, "utf8")).toBe(`${GIT_EXCLUDE_LINE}\n`);
