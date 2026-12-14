@@ -18,7 +18,7 @@ import { META_KEYS, MetaRepository } from "../../db/repositories/meta";
 import { EpisodeRepository } from "../../db/repositories/episodes";
 import { ExtractionRunRepository, type ExtractionRunRecord } from "../../db/repositories/runs";
 import { buildSnapshotData, type UnreachableMemory } from "../../db/snapshot";
-import { quickCheck, tableExists } from "../../db/sql";
+import { quickCheck, selectAll, tableExists } from "../../db/sql";
 import type { Store } from "../../db/store";
 import { readLastProbe, type ProbeCache } from "../../dream/extract/providers";
 import { isProcessAlive } from "../../core/process";
@@ -58,9 +58,20 @@ export interface DbFacts {
   recallEpisodes: number | null;
   installedVersion: string | null;
   lastDreamAt: string | null;
+  /**
+   * Active and candidate rows whose scope or trigger signature still carries a nested-worktree prefix
+   * (`.claude/worktrees/<name>/`, learned before 0.6.0-rc.5); at most 50, empty when unreadable or before a migration.
+   */
+  worktreePrefixed: Array<{ id: string; status: "active" | "candidate" }>;
   /** Why the database could not be read (missing, corrupt, newer than code …). */
   error: string | null;
 }
+
+/** Rows learned in a nested worktree before rc.5 (rc.5 §2.5): read only, `doctor` names the command per row. */
+const WORKTREE_PREFIXED_SQL = `SELECT id, status FROM memories
+WHERE status IN ('active', 'candidate')
+  AND (scope_glob LIKE '%.claude/worktrees/%' OR trigger_signature_json LIKE '%.claude/worktrees/%')
+ORDER BY id LIMIT 50`;
 
 export async function readDbFacts(store: Store, paths: HarnessPaths, config: HarnessConfig, now: string): Promise<DbFacts> {
   const facts: DbFacts = {
@@ -78,6 +89,7 @@ export async function readDbFacts(store: Store, paths: HarnessPaths, config: Har
     recallEpisodes: null,
     installedVersion: null,
     lastDreamAt: null,
+    worktreePrefixed: [],
     error: null,
   };
   if (!facts.exists) {
@@ -102,6 +114,7 @@ export async function readDbFacts(store: Store, paths: HarnessPaths, config: Har
       facts.counts = data.active.counts;
       facts.unreachable = data.unreachable;
       facts.recallEpisodes = data.recallEpisodes.length;
+      facts.worktreePrefixed = selectAll(db, WORKTREE_PREFIXED_SQL).map((row) => ({ id: String(row.id), status: row.status === "candidate" ? "candidate" : "active" }));
     });
   } catch (error) {
     facts.error = error instanceof Error ? error.message : String(error);

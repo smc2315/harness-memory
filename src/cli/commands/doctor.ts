@@ -11,11 +11,13 @@
  * file, writes a missing `.harness-memory/.gitignore` and rebuilds the snapshot (migrating first when needed).
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 
 import { EXIT_CODES } from "../../core/errors";
-import { HARNESS_DIR_NAME, TARGET_USER_VERSION, unixSocketPathTooLong } from "../../core/paths";
+import { HARNESS_DIR_NAME, pathKey, TARGET_USER_VERSION, unixSocketPathTooLong } from "../../core/paths";
 import { MEMORY_TYPES } from "../../core/vocabulary";
+import { listLinkedWorktrees, repositoryOf, resolveWorkspace, type Workspace, type WorktreeRoot } from "../../core/workspace";
 import type { CommandContext } from "../context";
 import { flagBoolean, flagString, type OptionSpecs } from "../lib/args";
 import {
@@ -109,6 +111,34 @@ function excludeFileHasLine(file: string): boolean {
   }
 }
 
+interface WorkspaceFacts {
+  /** The checkout doctor describes: the cwd's resolution, or the literal `--root`'s. */
+  resolved: Workspace;
+  commonDir: string | null;
+  /** Linked worktrees of that common directory, listed directly (never through the hooks' cache: D8). */
+  linked: WorktreeRoot[];
+  /** Linked roots other than the store root that hold a `.harness-memory/` directory of their own (never opened). */
+  local: string[];
+}
+
+function readWorkspaceFacts(ctx: CommandContext): WorkspaceFacts {
+  const resolved = ctx.literalRoot ? resolveWorkspace(ctx.paths.root) : ctx.workspace;
+  const commonDir = resolved.commonDir ?? repositoryOf(resolved)?.commonDir ?? null;
+  const linked = commonDir === null ? [] : listLinkedWorktrees(commonDir);
+  const storeKey = pathKey(ctx.paths.root);
+  const local = linked
+    .filter((entry) => pathKey(entry.root) !== storeKey)
+    .filter((entry) => {
+      try {
+        return statSync(join(entry.root, HARNESS_DIR_NAME), { throwIfNoEntry: false })?.isDirectory() ?? false;
+      } catch {
+        return false;
+      }
+    })
+    .map((entry) => entry.root);
+  return { resolved, commonDir, linked, local };
+}
+
 interface Facts {
   manifest: InstallManifest | null;
   settings: SettingsFacts;
@@ -119,6 +149,7 @@ interface Facts {
   locks: LockFacts;
   queueFiles: number;
   stateIgnore: StateIgnoreFacts;
+  workspace: WorkspaceFacts;
 }
 
 async function collectFacts(ctx: CommandContext): Promise<Facts> {
@@ -135,6 +166,7 @@ async function collectFacts(ctx: CommandContext): Promise<Facts> {
     locks: readLockFacts(ctx.paths, ctx.clock, nowMs),
     queueFiles: countQueueFiles(ctx.paths),
     stateIgnore: readStateIgnoreFacts(ctx),
+    workspace: readWorkspaceFacts(ctx),
   };
 }
 
@@ -225,6 +257,23 @@ export function buildChecks(ctx: CommandContext, facts: Facts, hostDebug: string
     }
   }
 
+  // workspace (rc.5 §3): the store and the checkout doctor looked at, and the repository's linked worktrees
+  const { resolved, linked, local } = facts.workspace;
+  const checkout = resolved.worktree ?? repositoryOf(resolved)?.main ?? "not a git checkout";
+  checks.push({
+    id: "store.workspace",
+    status: "info",
+    summary: `store ${ctx.paths.root}; checkout ${checkout}; ${pluralize(linked.length, "linked worktree")}${resolved.worktree !== null && resolved.main === null ? "; no main checkout" : ""}`,
+  });
+  if (local.length > 0) {
+    checks.push({
+      id: "store.worktree_local",
+      status: "warn",
+      summary: `${pluralize(local.length, "linked worktree holds its", "linked worktrees hold their")} own ${HARNESS_DIR_NAME}/: ignored while the repository has a store, deleted with the worktree`,
+      detail: local,
+    });
+  }
+
   // config (design §4.2): an effective empty allow-list switches automatic activation off entirely — say so. A name the
   // loader dropped (pickEnumList: unknown names are dropped, only unknown names fall back to the default) changes the
   // list in effect silently otherwise, so the raw file list is compared with MEMORY_TYPES and the difference is named.
@@ -278,6 +327,15 @@ export function buildChecks(ctx: CommandContext, facts: Facts, hostDebug: string
         : `reindex requested ${formatRelative(new Date(nowMs - snapshot.reindexRequestedAgeMs).toISOString(), nowMs)}`,
     });
   }
+  // Claude Code CLI sessions in a worktree do not load project-scope hooks on Windows (rc.5 §5); a warning only
+  // once the repository has a linked worktree or this is one (D14), so a Windows machine without any stays clean.
+  if (ctx.platform === "win32" && manifest?.scope === "project") {
+    checks.push({
+      id: "hooks.worktree_reach",
+      status: linked.length > 0 || resolved.worktree !== null ? "warn" : "info",
+      summary: "Claude Code CLI sessions in a worktree do not load project-scope hooks on Windows; use the desktop app, or run `hm install --host claude --user`",
+    });
+  }
 
   // database
   if (!db.exists) {
@@ -292,6 +350,14 @@ export function buildChecks(ctx: CommandContext, facts: Facts, hostDebug: string
     checks.push({ id: "db.file", status: "warn", summary: `database at v${String(db.userVersion)} (target v${TARGET_USER_VERSION}); run \`hm db:migrate\` or \`hm doctor --fix\`` });
   } else {
     checks.push({ id: "db.file", status: "ok", summary: `memory.sqlite v${String(db.userVersion)}, db_generation ${String(db.generation)}, quick_check ok${db.installedVersion === null ? "" : `, installed_version ${db.installedVersion}`}` });
+  }
+  if (db.worktreePrefixed.length > 0) {
+    checks.push({
+      id: "scope.worktree_prefixed",
+      status: "warn",
+      summary: `${pluralize(db.worktreePrefixed.length, "memory row carries", "memory rows carry")} a .claude/worktrees/<name>/ prefix from before 0.6.0-rc.5`,
+      detail: db.worktreePrefixed.map((row) => `hm memory:${row.status === "active" ? "demote" : "reject"} ${row.id}`).sort(),
+    });
   }
 
   // snapshot

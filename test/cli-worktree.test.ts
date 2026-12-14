@@ -9,12 +9,13 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
+import type { DoctorReport } from "../src/cli/commands/doctor";
 import type { ImportReport } from "../src/cli/commands/import";
 import type { InstallReport } from "../src/cli/commands/install";
 import type { StatusReport } from "../src/cli/commands/status";
 import { createCliProject, runHm, runHmAt, type CliProject } from "./helpers/cli-run";
 import { CLI_NOW, clockOptions, seedProject } from "./helpers/cli-seed";
-import { writeLinkedWorktree } from "./helpers/worktree-fixture";
+import { buildRow, writeLinkedWorktree } from "./helpers/worktree-fixture";
 
 let project: CliProject;
 let wt: string;
@@ -82,6 +83,23 @@ describe("commands run from a linked worktree (rc.5 §3)", () => {
   test("hm memory:why --tool finds the store and the canonical target without --root (Task 5's call, minus --root)", async () => {
     const result = await runHmAt(project, wt, ["memory:why", "--tool", "Edit", "--target", join(wt, "pnpm-lock.yaml"), "--json"], clockOptions(CLI_NOW));
     expect(result.json<{ target: { target: string; scopeRefs: string[] } }>().target).toMatchObject({ target: "pnpm-lock.yaml", scopeRefs: ["pnpm-lock.yaml"] });
+  });
+
+  test("hm doctor from a worktree checks the repository's store and names the worktree as the checkout", async () => {
+    const report = (await runHmAt(project, wt, ["doctor", "--json"], clockOptions(CLI_NOW))).json<DoctorReport>();
+    expect(report.root).toBe(project.root);
+    expect(report.checks.find((c) => c.id === "store.workspace")?.summary).toContain(wt);
+  });
+
+  test("a worktree of a bare repository says there is no main checkout", async () => {
+    const f = buildRow(15); // <base>/bare.git and its linked worktree <base>/bw, which holds its own store
+    try {
+      const report = (await runHmAt(project, join(f.base, "bw"), ["doctor", "--json"], clockOptions(CLI_NOW))).json<DoctorReport>();
+      expect(report.root).toBe(join(f.base, "bw"));
+      expect(report.checks.find((c) => c.id === "store.workspace")?.summary).toContain("1 linked worktree; no main checkout");
+    } finally {
+      f.cleanup();
+    }
   });
 });
 

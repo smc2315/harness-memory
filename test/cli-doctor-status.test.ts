@@ -24,6 +24,7 @@ import { MemoryRepository } from "../src/memory/repository";
 import { createCliProject, runHm, type CliProject, type RunHmOptions } from "./helpers/cli-run";
 import { LEGACY_FIXTURES } from "./helpers/create-test-db";
 import { humanMemory, insertEpisode } from "./helpers/memory-fixtures";
+import { writeLinkedWorktree } from "./helpers/worktree-fixture";
 
 const NOW = "2026-11-08T12:00:00.000Z";
 const NOW_MS = Date.parse(NOW);
@@ -459,5 +460,77 @@ describe("hm doctor", () => {
     // A correct explicit list, and a non-array value (the loader's default applies, nothing was dropped): no check.
     withList(["pitfall", "policy"]);
     expect((await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>().checks.some((check) => check.id === "config.auto_activate_types")).toBe(false);
+  });
+
+  test("store.workspace reports the store, the checkout and the linked worktrees", async () => {
+    await install();
+    writeLinkedWorktree(project.root, join(dirname(project.root), "wt-a"));
+    writeLinkedWorktree(project.root, join(project.root, ".claude", "worktrees", "wt-b"));
+    const report = (await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>();
+    const check = checkOf(report, "store.workspace");
+    expect(check.status).toBe("info");
+    expect(check.summary).toContain(project.root);
+    expect(check.summary).toContain("2 linked worktrees");
+    expect(report.checks.some((c) => c.id === "store.worktree_local")).toBe(false);
+  });
+
+  test("store.worktree_local lists worktrees that hold their own store", async () => {
+    await install();
+    const wt = writeLinkedWorktree(project.root, join(dirname(project.root), "wt-a"));
+    mkdirSync(join(wt, ".harness-memory"));
+    const check = checkOf((await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>(), "store.worktree_local");
+    expect(check.status).toBe("warn");
+    expect(check.detail?.join("\n")).toContain("wt-a");
+  });
+
+  test("hooks.worktree_reach: Windows and project scope only; a warning once the repository has a worktree", async () => {
+    await install();
+    const run = async (platform: NodeJS.Platform) => (await runHm(project, ["doctor", "--json"], { ...AT_NOW, platform })).json<DoctorReport>();
+    expect((await run("linux")).checks.some((c) => c.id === "hooks.worktree_reach")).toBe(false);
+    expect(checkOf(await run("win32"), "hooks.worktree_reach").status).toBe("info");
+    writeLinkedWorktree(project.root, join(dirname(project.root), "wt-a"));
+    const check = checkOf(await run("win32"), "hooks.worktree_reach");
+    expect(check.status).toBe("warn");
+    expect(check.summary).toContain("hm install --host claude --user");
+  });
+
+  test("hooks.worktree_reach is absent for a --user install", async () => {
+    expect((await runHm(project, [...INSTALL_ARGS, "--user"])).code).toBe(0); // writes under project.configDir (CLAUDE_CONFIG_DIR), never the real ~/.claude
+    writeLinkedWorktree(project.root, join(dirname(project.root), "wt-a"));
+    const report = (await runHm(project, ["doctor", "--json"], { ...AT_NOW, platform: "win32" })).json<DoctorReport>();
+    expect(report.checks.some((c) => c.id === "hooks.worktree_reach")).toBe(false);
+  });
+
+  test("scope.worktree_prefixed lists rows learned in a nested worktree before rc.5", async () => {
+    await install();
+    let activeId = "";
+    let candidateId = "";
+    const store = createCliStore({ paths: project.paths, config: loadConfig(project.paths.config), clock: () => NOW });
+    await store.withWriteLock("seed", 5_000, (db) => {
+      const memories = new MemoryRepository(db, { clock: () => NOW });
+      activeId = memories.create(humanMemory({ status: "active", scopeGlob: ".claude/worktrees/x/src/**" })).id;
+      candidateId = memories.create(
+        humanMemory({
+          status: "candidate",
+          scopeGlob: "**/*",
+          lifecycleTriggers: ["before_tool"],
+          triggerSignature: { tool: "edit", target: "path", pattern_kind: "glob", pattern: ".claude/worktrees/x/lib/a.ts" },
+        }),
+      ).id;
+      memories.create(humanMemory({ status: "active", scopeGlob: "src/**" }));
+      return { id: "seed:prefixed", kind: "seed", noop: false, wrote: true };
+    });
+    const check = checkOf((await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>(), "scope.worktree_prefixed");
+    expect(check.status).toBe("warn");
+    expect(check.summary).toBe("2 memory rows carry a .claude/worktrees/<name>/ prefix from before 0.6.0-rc.5");
+    expect(check.detail).toEqual([`hm memory:demote ${activeId}`, `hm memory:reject ${candidateId}`].sort());
+  });
+
+  test("no prefixed rows: the check is not emitted; the order around install.version is unchanged", async () => {
+    await install();
+    const ids = (await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>().checks.map((c) => c.id);
+    expect(ids).not.toContain("scope.worktree_prefixed");
+    expect(ids[ids.indexOf("install.version") + 1]).toBe("install.settings");
+    expect(ids.indexOf("store.workspace")).toBe(ids.indexOf("install.state_ignore") + 1);
   });
 });
