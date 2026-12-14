@@ -33,6 +33,8 @@ export interface CliSeams {
   gitTrackedFiles?: (root: string, pathspec: string) => string[] | null;
   /** Wall clock in ms for relative times (default Date.now). */
   nowMs?: () => number;
+  /** worker.lock wait of each `hm import` attempt (tests; default 5 s, then 55 s for the retry). */
+  workerLockWaitMs?: number;
 }
 
 export interface CommandContext {

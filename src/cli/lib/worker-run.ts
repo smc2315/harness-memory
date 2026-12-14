@@ -65,6 +65,10 @@ export interface RunCliWorkerOptions {
   config?: HarnessConfig;
   maxLoops?: number;
   args?: readonly string[];
+  /** worker.lock wait of round 0 (default WORKER_LOCK_WAIT_MS). */
+  workerLockWaitMs?: number;
+  /** Runs under worker.lock before the command (see WorkerOptions.onLocked). */
+  onLocked?: () => Promise<void> | void;
 }
 
 export async function runCliWorker(ctx: CommandContext, options: RunCliWorkerOptions): Promise<WorkerResult> {
@@ -83,6 +87,8 @@ export async function runCliWorker(ctx: CommandContext, options: RunCliWorkerOpt
     logger,
     maxLoops: options.maxLoops,
     embed: createCliEmbed(config),
+    workerLockWaitMs: options.workerLockWaitMs,
+    onLocked: options.onLocked,
   });
 }
 

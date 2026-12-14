@@ -18,7 +18,7 @@ import { extractionRunId } from "../src/core/ids";
 import type { LedgerLine } from "../src/core/ledger-types";
 import { ledgerFile, queueFile, rawFile, resolvePaths, stateDirectories, type HarnessPaths } from "../src/core/paths";
 import type { ProbeResult } from "../src/core/vocabulary";
-import { acquireDirLock } from "../src/db/locks";
+import { acquireDirLock, inspectDirLock } from "../src/db/locks";
 import { getDbGeneration, getMeta, hasWriteOp } from "../src/db/meta";
 import { EpisodeRepository, type EpisodeRecord } from "../src/db/repositories/episodes";
 import { ExtractionRunRepository } from "../src/db/repositories/runs";
@@ -690,6 +690,28 @@ describe("worker extract", () => {
     } finally {
       held.release();
     }
+  });
+
+  test("onLocked runs once, under worker.lock, before the command", async () => {
+    const seen: string[] = [];
+    const result = await worker({ onLocked: () => { seen.push(inspectDirLock(paths.workerLock, { now: clock }).state); } });
+    expect(seen).toEqual(["held"]);
+    expect(result.exitCode).toBe(0);
+  });
+
+  test("a busy worker never calls onLocked; a throw in onLocked is the run's error", async () => {
+    const held = await acquireDirLock(paths.workerLock, { purpose: "test", waitMs: 0, now: clock });
+    let calls = 0;
+    try {
+      expect((await worker({ onLocked: () => { calls += 1; } })).busy).toBe(true);
+    } finally {
+      held.release();
+    }
+    expect(calls).toBe(0);
+    const failed = await worker({ onLocked: () => { throw new Error("prepare failed"); } });
+    expect(failed.exitCode).toBe(1);
+    expect(failed.errors.join("\n")).toContain("prepare failed");
+    expect(inspectDirLock(paths.workerLock, { now: clock }).state).toBe("free");
   });
 
   test("no provider: episodes wait and the probe cache records `missing`", async () => {
