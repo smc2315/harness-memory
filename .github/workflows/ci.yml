@@ -111,6 +111,8 @@ jobs:
         env:
           MATRIX_LABEL: ${{ matrix.os }}, node ${{ matrix.node }}
           NO_COLOR: "1"
+          # Relaxes the worktree stale-cache median (default 45 ms, run alone) by the x4 factor the other CI budgets use.
+          HM_WORKTREE_LATENCY_BUDGET_MS: "180"
         run: |
           log="$RUNNER_TEMP/test-latency.log"
           set +e
