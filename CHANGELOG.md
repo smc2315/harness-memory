@@ -2,7 +2,7 @@
 
 All notable changes to `harness-memory`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
-## 0.6.0-rc.5 — unreleased
+## 0.6.0-rc.5 — 2026-12-14
 
 One store per repository. A Claude Code session in a linked git worktree (nested under `.claude/worktrees/<name>`, or a sibling directory made by `git worktree add`) used to find no store, or a store of its own that `hm install` had created in the worktree, and its paths carried the worktree's prefix. It now uses the main checkout's store, records the same repository-relative refs as the main checkout, and the `hm` CLI stops creating stores inside worktrees. No schema migration (`user_version` stays 24), no snapshot schema change, no new config key, command or flag. Design: [docs/redesign/worktree-0.6.0-rc.5.md](docs/redesign/worktree-0.6.0-rc.5.md).
 
@@ -34,7 +34,7 @@ One store per repository. A Claude Code session in a linked git worktree (nested
 - The detached worker gets the session's Claude binary: the hook passes `CLAUDE_CODE_EXECPATH` on as `HARNESS_MEMORY_CLAUDE_BIN` unless that is already set, so a desktop-app session without `claude` on `PATH` no longer leaves the provider `missing`.
 - A cached `missing` probe result no longer stops a worker that found a binary (it used to block every worker of the store for 10 minutes); one store now serves sessions with different environments.
 
-## 0.6.0-rc.4 — unreleased
+## 0.6.0-rc.4 — not tagged, shipped with 0.6.0-rc.5
 
 Precision under full autonomy. The author's 2026-12-01 review of the 17-day dogfood run kept `autonomy_level: full` and asked for fewer wrong fires and fewer wrong activations: substring signatures (`proxy-web-server`, `scenarios`) firing on every call that mentions the word (184 `advise` fires over 137 episodes, zero overrides), `before_model` picking rows on function words (`do` → `docs`, `a` → `alias`), one exit-127 retry extracted as a lesson, 48 active correction rows of which 21 never fired, and an install manifest still at rc.1 while the package was rc.2 (so the machine still ran `standard`). Design and numbers: [docs/redesign/precision-0.6.0-rc.4.md](docs/redesign/precision-0.6.0-rc.4.md).
 
@@ -66,7 +66,7 @@ Precision under full autonomy. The author's 2026-12-01 review of the 17-day dogf
 - The "requested, not yet in the tree" comments about `MEMORY.md` recognition (`src/cli/lib/auto-memory.ts`, `src/cli/commands/import.ts`) described a change that has shipped since 0.6.0-rc.1 (`isHostLoadedFile` recognises `memory/MEMORY.md`); the `test.todo` in `test/cli-import-auto-memory.test.ts` is a real test (`importSourcePath` keeps absolute paths outside the repository).
 - `spec-v0.6.md` §6.5's `hm memory:list --noisy` (`fire_count ≥ 20 ∧ evidence_score < 3`) is dropped in favour of `--never-fired` / `--signature-unsupported`: one row qualified on the dump, and none would once fires are counted per cooldown window.
 
-## 0.6.0-rc.3 — unreleased
+## 0.6.0-rc.3 — not tagged, shipped with 0.6.0-rc.5
 
 Full autonomy, second pass. The rc.2 `dream` sweep was run against the author's dogfood database (356 auto candidates): it activated 154 and left two kinds of rows that no later run could ever lift — 14 rule rows born from decision-only episodes (`evidence_score 0`, parked at `candidate(evidence)` for good) and 7 extractor corrections parked behind one-session `supersede` proposals while the stale claims they correct were activated. Design and numbers: [docs/redesign/full-autonomy-0.6.0-rc.3.md](docs/redesign/full-autonomy-0.6.0-rc.3.md).
 
