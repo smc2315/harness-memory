@@ -2,7 +2,9 @@ import { describe, expect, test } from "vitest";
 
 import {
   canonicalizeHostTool,
+  canonicalizePath,
   extractScopeRefs,
+  pathTargetRef,
   pickTarget,
   relativizeToRoot,
   toolGlobFamilies,
@@ -198,5 +200,78 @@ describe("toolGlobMatches", () => {
     expect(toolGlobFamilies("mcp:github/*")).toEqual(["mcp"]);
     expect(toolGlobFamilies("*")).toEqual([...CANONICAL_TOOL_FAMILIES]);
     expect(toolGlobFamilies("nothing")).toEqual([]);
+  });
+});
+
+// Fixture roots are longer than one letter on purpose: GIT_BASH_DRIVE (`/^\/([A-Za-z])\/(.*)$/`) reads "/r/src" as drive R:.
+const CTX = { root: "/repo", rewrites: [{ from: "/repo/.claude/worktrees/n", to: "/repo" }, { from: "/repo-x", to: "/repo" }] };
+const WIN = { root: "C:/repo", rewrites: [{ from: "c:/repo-x", to: "C:/repo" }] };
+
+describe("canonical paths (PathContext)", () => {
+  test("a path under a worktree root becomes the main checkout's path; the longest root wins", () => {
+    expect(canonicalizePath("/repo-x/src/a.ts", CTX)).toBe("/repo/src/a.ts");
+    expect(canonicalizePath("/repo/.claude/worktrees/n/src/a.ts", CTX)).toBe("/repo/src/a.ts");
+    expect(relativizeToRoot("/repo-x/src/a.ts", CTX)).toBe("src/a.ts");
+    expect(relativizeToRoot("/repo/src/a.ts", CTX)).toBe("src/a.ts");
+    expect(extractScopeRefs("cat /repo-x/src/a.ts && ls /repo/.claude/worktrees/n/lib", CTX)).toEqual(["src/a.ts", "lib"]);
+  });
+  // Review Focus 5
+  test("only real descendants are rewritten", () => {
+    expect(canonicalizePath("/repo-x2/src/a.ts", CTX)).toBe("/repo-x2/src/a.ts");
+    expect(relativizeToRoot("/repo-x2/src/a.ts", CTX)).toBeNull();
+    expect(canonicalizePath("/repo-x", CTX)).toBe("/repo");
+    expect(relativizeToRoot("/repo-x", CTX)).toBeNull(); // a checkout root itself is not a ref
+    expect(canonicalizePath("/repo-x/", CTX)).toBe("/repo/");
+    expect(canonicalizePath("/REPO-X/src/a.ts", CTX)).toBe("/REPO-X/src/a.ts"); // no drive letter: case-sensitive
+  });
+  test("Windows spellings: case, backslashes and the Git Bash form all match", () => {
+    expect(relativizeToRoot("C:\\REPO-X\\src\\a.ts", WIN)).toBe("src/a.ts");
+    expect(relativizeToRoot("/c/repo-x/src/a.ts", WIN)).toBe("src/a.ts");
+    expect(canonicalizePath("C:/repo-x2/a.ts", WIN)).toBe("C:/repo-x2/a.ts");
+  });
+  test("a string root behaves exactly as before", () => {
+    expect(canonicalizePath("C:\\repo\\src\\x.ts", "C:/repo")).toBe("C:/repo/src/x.ts");
+    expect(relativizeToRoot("/repo-x/src/a.ts", "/repo")).toBeNull();
+  });
+});
+
+describe("pathTargetRef (§2.4)", () => {
+  test.each([
+    ["src/a.ts", "src/a.ts"],
+    ["src/my file.ts", "src/my file.ts"],
+    ["app/(auth)/[id]/page.tsx", "app/(auth)/[id]/page.tsx"],
+    ["app/routes/$id.tsx", "app/routes/$id.tsx"],
+    ["Makefile", "Makefile"],
+    ["src/**/x.ts", "src"],
+    ["src/", "src"],
+  ])("%s → %s", (target, ref) => expect(pathTargetRef(target)).toBe(ref));
+  test.each(["C:/other/x.ts", "/abs/x.ts", "~/x.ts", "../x.ts", "a/../b.ts", "**/*.ts", "", ".", "///", `src/${"a".repeat(300)}.ts`])("%s has no ref", (target) =>
+    expect(pathTargetRef(target)).toBeNull()
+  );
+  test("a target the credential redaction would change has no ref", () => {
+    // assembled at runtime (GitHub push protection), like the fixtures in test/core-signals.test.ts
+    const secret = ["sk", "live", "51Hqabcdefghijklmnopqrstuvwxyz"].join("_");
+    expect(pathTargetRef(`cfg/${secret}`)).toBeNull();
+  });
+});
+
+describe("pickTarget: path tools take their ref from the target", () => {
+  test("a space, parentheses and brackets no longer split the ref", () => {
+    expect(pickTarget("edit", { file_path: "C:/Users/John Doe/repo/src/a.ts" }, { root: "C:/Users/John Doe/repo" })).toMatchObject({ target: "src/a.ts", scopeRefs: ["src/a.ts"] });
+    expect(pickTarget("write", { file_path: "app/(auth)/[id]/page.tsx" })).toMatchObject({ target: "app/(auth)/[id]/page.tsx", scopeRefs: ["app/(auth)/[id]/page.tsx"] });
+  });
+  test("a worktree path gives the main checkout's target and ref", () => {
+    expect(pickTarget("edit", { file_path: "/repo-x/src/a.ts" }, { root: CTX })).toMatchObject({ target: "src/a.ts", scopeRefs: ["src/a.ts"] });
+    expect(pickTarget("read", { file_path: "/repo/.claude/worktrees/n/docs/x.md" }, { root: CTX })).toMatchObject({ target: "docs/x.md", scopeRefs: ["docs/x.md"] });
+  });
+  test("a checkout root stays absolute, in the rewritten spelling, with no ref (D6)", () => {
+    expect(pickTarget("grep", { pattern: "x", path: "/repo-x" }, { root: CTX })).toMatchObject({ target: "/repo", scopeRefs: [] });
+    expect(pickTarget("grep", { pattern: "x", path: "/c/repo-x" }, { root: WIN })).toMatchObject({ target: "C:/repo", scopeRefs: [] });
+  });
+  test("a target no rewrite matched keeps today's spelling: its input_digest does not change", () => {
+    expect(pickTarget("read", { file_path: "/elsewhere/x.ts" }, { root: CTX })).toMatchObject({ target: "/elsewhere/x.ts", scopeRefs: [] });
+    expect(pickTarget("read", { file_path: "/c/other/x.ts" }, { root: WIN })).toMatchObject({ target: "/c/other/x.ts", scopeRefs: [] }); // no Git Bash conversion
+    expect(pickTarget("read", { file_path: "/c/other/x.ts" }, { root: "C:/repo" })).toMatchObject({ target: "/c/other/x.ts", scopeRefs: [] });
+    expect(pickTarget("read", { file_path: "C:\\other\\x.ts" }, { root: "C:/repo" })).toMatchObject({ target: "C:/other/x.ts", scopeRefs: [] });
   });
 });

@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { runHook, spawnedByWorker, summarizeHookResult, WORKER_PID_MAX_AGE_MS, type HookResult } from "../src/adapters/hook-core";
+import { createRuntime, runHook, spawnedByWorker, summarizeHookResult, WORKER_PID_MAX_AGE_MS, type HookResult } from "../src/adapters/hook-core";
 import type { BeforeModelDiagnostics } from "../src/activation/before-model";
 import { formatHookLogLine } from "../src/adapters/hook-io";
 import { parseHookLogLine } from "../src/cli/lib/hooks-log";
@@ -17,6 +17,7 @@ import type { EpisodeDescriptor } from "../src/core/episode-types";
 import type { ClaudeCodeHookStdin, NormalizedHookInput } from "../src/core/hook-types";
 import { LEDGER_LIMITS, type FiredLine, type PromptLine, type ToolFailLine, type ToolOkLine } from "../src/core/ledger-types";
 import { episodeId } from "../src/core/ids";
+import { resolveWorkspace } from "../src/core/workspace";
 import { appendLedgerLine } from "../src/dream/ledger";
 import { main } from "../src/hook";
 import { assistantLine } from "./helpers/ledger-fixture";
@@ -807,6 +808,49 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
     const noOpenTurn = await run(claudeStdin(fixture, "Stop", { last_assistant_message: "hi" }));
     expect(noOpenTurn.status).toBe("skipped:no_open_turn");
   });
+  test("an Edit in a sibling worktree is recorded with the main checkout's digest, ref and failure signature", async () => {
+    mkdirSync(join(fixture.root, ".git"), { recursive: true });
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      const runtime = createRuntime(fixture.paths, fixture.config, { clock: () => FIXTURE_NOW, spawnWorker: null, workspace: resolveWorkspace(wt) });
+      const runIn = async (stdin: ClaudeCodeHookStdin): Promise<HookResult> => {
+        const input = normalize(stdin);
+        return runHook(input.event, input, runtime);
+      };
+      const edit = { tool_name: "Edit", tool_input: { file_path: join(wt, "src", "db", "store.ts"), old_string: "a", new_string: "b" }, cwd: wt };
+      await runIn(claudeStdin(fixture, "PostToolUse", { ...edit, tool_use_id: "t1", tool_response: "ok" }));
+      await runIn(claudeStdin(fixture, "PostToolUseFailure", { ...edit, tool_use_id: "t2", error: "ENOENT: no such file" }));
+      const [ok, fail] = fixture.readLedger().filter((line) => line.kind === "tool_ok" || line.kind === "tool_fail");
+      expect(ok).toMatchObject({ kind: "tool_ok", input_digest: "src/db/store.ts", scope_refs: ["src/db/store.ts"] });
+      expect(fail).toMatchObject({ kind: "tool_fail", scope_refs: ["src/db/store.ts"] });
+      expect((fail as { failure_sig: string }).failure_sig.endsWith("|src/db/store.ts")).toBe(true);
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  test("a fork keeps today's refs", async () => {
+    const origin = `${fixture.root}-origin`; // a main checkout that has no store
+    writeLinkedWorktree(origin, fixture.root, "fork"); // fixture.root becomes a linked worktree of it
+    try {
+      const workspace = resolveWorkspace(fixture.root);
+      expect(workspace).toMatchObject({ origin: "fork", store: fixture.root });
+      const runtime = createRuntime(fixture.paths, fixture.config, { clock: () => FIXTURE_NOW, spawnWorker: null, workspace });
+      const input = normalize(
+        claudeStdin(fixture, "PostToolUse", {
+          tool_name: "Edit",
+          tool_input: { file_path: join(fixture.root, "src", "a.ts"), old_string: "a", new_string: "b" },
+          tool_use_id: "t1",
+          tool_response: "ok",
+        })
+      );
+      await runHook(input.event, input, runtime);
+      expect(fixture.readLedger().find((line) => line.kind === "tool_ok")).toMatchObject({ input_digest: "src/a.ts", scope_refs: ["src/a.ts"] });
+      expect(readdirSync(fixture.paths.stateDir).filter((name) => name.startsWith("worktrees-"))).toEqual([]); // a fork builds no worktree list
+    } finally {
+      rmSync(origin, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("hook main (process wrapper)", () => {
@@ -847,6 +891,19 @@ describe("hook main (process wrapper)", () => {
       expect(outcome.result).not.toBeNull();
       expect(readFileSync(fixture.paths.hooksLog, "utf8").trim().split("\n")).toHaveLength(1);
       expect(existsSync(join(wt, ".harness-memory"))).toBe(false);
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  test("a path rule fires on the same file in a worktree", async () => {
+    // the `.env` confirm rule the first main() test relies on
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      const { overrides } = io(writeStdin({ root: wt }, ".env", "SECRET=1", { cwd: wt }));
+      const outcome = await main(["pre-tool"], { ...overrides, cwd: () => wt });
+      expect(outcome.stdout?.hookSpecificOutput?.permissionDecision).toBe("ask");
+      expect(fixture.readLedger().find((line) => line.kind === "fired")).toMatchObject({ target_digest: ".env" });
     } finally {
       rmSync(wt, { recursive: true, force: true });
     }

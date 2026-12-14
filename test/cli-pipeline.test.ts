@@ -4,6 +4,7 @@
  */
 
 import { existsSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import type { ExtractDryRunReport } from "../src/cli/commands/extract";
@@ -29,6 +30,7 @@ import { CLI_NOW, clockOptions, readProject, seedProject } from "./helpers/cli-s
 import { assistantLine, loadLedgerFixture, promptLine, toolFailLine, toolOkLine, withOffsets } from "./helpers/ledger-fixture";
 import { autoMemory, humanMemory, insertEpisode } from "./helpers/memory-fixtures";
 import { factFixture, outputFixture } from "./helpers/replay-run";
+import { writeLinkedWorktree } from "./helpers/worktree-fixture";
 
 let project: CliProject;
 
@@ -395,6 +397,18 @@ describe("hm memory:why", () => {
     expect(confirm.decision.activated.map((item) => item.id)).toEqual([policyId]);
     const downgraded = (await runHm(project, ["memory:why", "--tool", "Edit", "--target", "pnpm-lock.yaml", "--permission-mode", "bypassPermissions", "--json"], clockOptions())).json<MemoryWhyReport>();
     expect(downgraded.decision).toMatchObject({ decision: "deny", enforcement: "soft_deny", downgraded: true, delivery: "before_downgraded" });
+
+    // a worktree path is evaluated as the main checkout's file (`runHm` passes `--root <project.root>`)
+    const wt = writeLinkedWorktree(project.root, `${project.root}-wt`);
+    try {
+      const fromWorktree = await runHm(project, ["memory:why", "--tool", "Edit", "--target", join(wt, "pnpm-lock.yaml"), "--json"], clockOptions(CLI_NOW, { cwd: wt }));
+      expect(fromWorktree.code).toBe(0);
+      const report = fromWorktree.json<MemoryWhyReport>();
+      expect(report.target).toMatchObject({ target: "pnpm-lock.yaml", scopeRefs: ["pnpm-lock.yaml"] });
+      expect(report.decision.decision).toBe("ask");
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
 
     const text = await runHm(project, ["memory:why", "--tool", "Bash", "--target", "npm test"], clockOptions());
     expect(text.stdout).toContain("decision: deny (soft_deny)");

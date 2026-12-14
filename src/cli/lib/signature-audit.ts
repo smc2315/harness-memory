@@ -7,8 +7,8 @@
  */
 
 import { compileSignature } from "../../activation/signature";
-import { extractScopeRefs, toolGlobMatches } from "../../activation/tool-vocabulary";
-import { SHELL_DIALECTS, type ProvenanceRelation, type ShellDialect, type TriggerSignature } from "../../core/vocabulary";
+import { extractScopeRefs, pathTargetRef, toolGlobMatches } from "../../activation/tool-vocabulary";
+import { SHELL_DIALECTS, toolFamily, type ProvenanceRelation, type ShellDialect, type TriggerSignature } from "../../core/vocabulary";
 import type { ProvenanceRecord } from "../../db/repositories/provenance";
 import { signatureSupported, type EvidenceToolLine, type SignatureEvidence } from "../../dream/extract/validate";
 
@@ -83,9 +83,18 @@ export function excerptEvidence(excerpts: readonly string[]): SignatureEvidence 
       }
       continue;
     }
-    toolLines.push({ kind: item.kind, tool: item.tool ?? "", input_digest: item.text, scope_refs: extractScopeRefs(item.text), shell_dialect: item.dialect });
+    toolLines.push({ kind: item.kind, tool: item.tool ?? "", input_digest: item.text, scope_refs: excerptScopeRefs(item.tool ?? "", item.text), shell_dialect: item.dialect });
   }
   return { toolLines, promptText, promptFlagged };
+}
+
+const PATH_FAMILIES: ReadonlySet<string> = new Set(["edit", "write", "read", "glob", "grep"]);
+
+/** The refs the hook stored for the line: a path tool's digest is its one ref (§2.4), any other tool's are extracted. */
+function excerptScopeRefs(tool: string, text: string): string[] {
+  if (!PATH_FAMILIES.has(toolFamily(tool))) return extractScopeRefs(text);
+  const ref = pathTargetRef(text);
+  return ref === null ? [] : [ref];
 }
 
 export type SignatureAudit = "unsupported" | "supported" | "no_signature" | "no_evidence";

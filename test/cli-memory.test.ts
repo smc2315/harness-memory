@@ -183,6 +183,11 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
     expect(excerptMatchText("")).toBeNull();
   });
 
+  test("a path tool's stored digest is audited as one ref, the way the hook builds it", () => {
+    expect(excerptEvidence(["e4 [tool_ok] edit: src/my file.ts → ok"]).toolLines[0]?.scope_refs).toEqual(["src/my file.ts"]);
+    expect(excerptEvidence(["e4 [tool_ok] edit: C:/elsewhere/x.ts → ok"]).toolLines[0]?.scope_refs).toEqual([]);
+  });
+
   test("excerptEvidence rebuilds V13's evidence: every tool excerpt a tool line, the first prompt excerpt the prompt leg with its flags", () => {
     const evidence = excerptEvidence([PROMPT_EXCERPT, FAIL_EXCERPT, EDIT_EXCERPT, FIRED_EXCERPT, "e1 [prompt] correction=0 remember=0 a later prompt"]);
     expect(evidence.toolLines).toHaveLength(2);

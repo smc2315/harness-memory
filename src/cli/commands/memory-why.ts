@@ -21,6 +21,8 @@ import { readRecallSnapshot } from "../../activation/recall";
 import { compileSnapshotRegexes, isSnapshotStale, lexicalSearcherFromIndex, readActiveSnapshot, readLexicalSnapshot, type LexicalSearcher, type LoadedSnapshot } from "../../activation/snapshot-reader";
 import { canonicalizeHostTool, extractScopeRefs, pickTarget, type PickedTarget } from "../../activation/tool-vocabulary";
 import { EXIT_CODES } from "../../core/errors";
+import { pathKey } from "../../core/paths";
+import { buildPathContext, resolveWorkspace } from "../../core/workspace";
 import { LEDGER_LIMITS } from "../../core/ledger-types";
 import { toolFamily, type Authority, type CanonicalTool, type MemoryType, type ShellDialect } from "../../core/vocabulary";
 import { readSessionState } from "../../adapters/session-state";
@@ -250,7 +252,10 @@ export async function runMemoryWhy(ctx: CommandContext): Promise<number> {
     } else {
       toolInput = synthesizeToolInput(canonical, target);
     }
-    const picked = pickTarget(canonical, toolInput, { dialect: shellDialect, root: ctx.paths.root });
+    // A path in any checkout of the store's repository is evaluated as the main checkout's (§2.3); no worktree cache (D8).
+    const ws = resolveWorkspace(ctx.cwd);
+    const root = ws.store !== null && pathKey(ws.store) === pathKey(ctx.paths.root) ? buildPathContext(ctx.paths.root, ws) : ctx.paths.root;
+    const picked = pickTarget(canonical, toolInput, { dialect: shellDialect, root });
     const now = ctx.clock();
     const { loaded, source } = await loadSnapshotForWhy(ctx, now);
     const { tail, session } = tailStateFor(ctx, flagString(ctx.args, "session"));

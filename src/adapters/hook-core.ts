@@ -42,7 +42,7 @@ import {
 } from "../core/ledger-types";
 import { ledgerFile, notifyFile, sessionKey as computeSessionKey, stateFile, TARGET_USER_VERSION, type HarnessPaths } from "../core/paths";
 import { detectPermissionGrant } from "../core/signals";
-import { workspaceLabel, type Workspace } from "../core/workspace";
+import { buildPathContext, workspaceLabel, type Workspace } from "../core/workspace";
 import type { CloseReason, Delivery, Enforcement, HookDecision, HookEvent, Host } from "../core/vocabulary";
 import { buildEpisodeDescriptor, isEligibleForExtraction } from "../dream/episode";
 import {
@@ -621,8 +621,13 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
   return result;
 }
 
+/** Targets and refs are derived over the repository's checkouts (0.6.0-rc.5 §2.3): a worktree path is the main checkout's. */
 function pickedTarget(tool: NormalizedToolCall, runtime: HookRuntime): PickedTarget {
-  return pickTarget(tool.canonical, tool.input, { dialect: tool.shell_dialect, root: runtime.paths.root });
+  const root =
+    runtime.workspace === null
+      ? runtime.paths.root
+      : buildPathContext(runtime.paths.root, runtime.workspace, { stateDir: runtime.paths.stateDir, nowMs: Date.parse(runtime.clock()) });
+  return pickTarget(tool.canonical, tool.input, { dialect: tool.shell_dialect, root });
 }
 
 async function handlePreTool(input: NormalizedHookInput, runtime: HookRuntime): Promise<HookResult> {

@@ -132,7 +132,9 @@ export {
 } from "./signature";
 export {
   canonicalizeHostTool,
+  canonicalizePath,
   extractScopeRefs,
+  pathTargetRef,
   pickTarget,
   relativizeToRoot,
   toolGlobFamilies,
@@ -140,4 +142,5 @@ export {
   type HostToolCanonicalization,
   type PickTargetOptions,
   type PickedTarget,
+  type RootSpec,
 } from "./tool-vocabulary";
