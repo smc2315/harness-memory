@@ -47,7 +47,7 @@ async function memoryById(id: string) {
 }
 
 describe("hm memory:add", () => {
-  // Mutations never conjure a database (install / db:migrate do); every test starts from an empty v22 store.
+  // Mutations never conjure a database (only install does); every test starts from an empty v22 store.
   beforeEach(async () => {
     await seedProject(project, () => {});
   });

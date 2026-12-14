@@ -1,7 +1,8 @@
 /**
  * `hm db:migrate` (spec §11): `Store.withWriteLock('migrate', …, noop)` — the store copies memory.sqlite to
  * `.bak-v<from>`, applies the pending files, runs post-migrate, saves and rebuilds the snapshot. On an
- * up-to-date database nothing is written and the command says so.
+ * up-to-date database nothing is written and the command says so. It never creates a database: a missing
+ * one is refused before any store object exists (only `hm install` creates it).
  */
 
 import { EXIT_CODES } from "../../core/errors";
@@ -9,6 +10,8 @@ import { TARGET_USER_VERSION } from "../../core/paths";
 import { noopOp } from "../../db/store";
 import type { CommandContext } from "../context";
 import type { OptionSpecs } from "../lib/args";
+import { guard } from "../lib/cli-error";
+import { requireDatabase } from "../lib/db-access";
 import { CLI_LOCK_WAIT_MS, createCliStore } from "../lib/store";
 
 export const dbMigrateOptions: OptionSpecs = {};
@@ -43,6 +46,13 @@ export function renderMigrateReport(report: MigrateReport): string[] {
 }
 
 export async function runDbMigrate(ctx: CommandContext): Promise<number> {
+  return guard(ctx, async () => {
+    requireDatabase(ctx);
+    return migrate(ctx);
+  });
+}
+
+async function migrate(ctx: CommandContext): Promise<number> {
   const store = createCliStore({ paths: ctx.paths, config: ctx.config, clock: ctx.clock, stderr: ctx.stderr });
   const result = await store.withWriteLock("migrate", CLI_LOCK_WAIT_MS, () => noopOp("migrate"));
   const report: MigrateReport = {

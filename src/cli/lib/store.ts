@@ -85,7 +85,7 @@ export function describeFailure(error: unknown, debug = false): CliFailure {
     };
   }
   if (error instanceof DatabaseMissingError) {
-    return { exitCode: EXIT_CODES.error, message: `no database at ${error.dbPath}`, hint: "run `hm install --host claude` (or `hm db:migrate`) first" };
+    return { exitCode: EXIT_CODES.error, message: `no database at ${error.dbPath}`, hint: "run `hm install --host claude` first" };
   }
   if (error instanceof DatabaseCorruptError) {
     return { exitCode: EXIT_CODES.error, message: error.message, hint: "run `hm doctor`; a writer restores memory.sqlite.prev automatically when it can" };
