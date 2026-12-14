@@ -979,8 +979,18 @@ describe("hook idle sweep (rc.5 §4.2)", () => {
       expect(sessionMoved(file, ledger, state, size)).toBe(false);
       expect(sessionMoved(file, ledger, state, size + 1)).toBe(true);
       expect(sessionMoved(file, join(dir, "missing.jsonl"), state, size)).toBe(true);
-      writeSessionState(file, { ...state, updated_at: "2026-11-08T11:59:59.000Z" });
-      expect(sessionMoved(file, ledger, state, size)).toBe(true);
+      // Each field the check compares, changed alone (M7.1): any one of them means another call moved the session.
+      for (const changed of [
+        { updated_at: "2026-11-08T11:59:59.000Z" },
+        { turn_key: `${state.turn_key ?? ""}-other` },
+        { turn_start_offset: state.turn_start_offset + 1 },
+        { segment: state.segment + 1 },
+      ]) {
+        writeSessionState(file, { ...state, ...changed });
+        expect(sessionMoved(file, ledger, state, size), JSON.stringify(changed)).toBe(true);
+      }
+      writeSessionState(file, state);
+      expect(sessionMoved(file, ledger, state, size)).toBe(false);
       rmSync(file);
       expect(sessionMoved(file, ledger, state, size)).toBe(true);
     } finally {
@@ -1100,15 +1110,20 @@ describe("hook main (process wrapper)", () => {
   // Review Focus 2
   test("a stdin cwd that no longer exists resolves through its ancestors, then falls back, and never throws", async () => {
     const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    // The process cwd has no store, so only the ancestor walk from the removed directory can find one (M2.1).
+    const storeless = `${fixture.root}-storeless`;
+    mkdirSync(storeless, { recursive: true });
     try {
-      const deep = await main(["pre-tool"], { ...io(bashStdin(fixture, "npm test", { cwd: join(wt, "removed", "deeper") })).overrides, cwd: () => wt });
+      const deep = await main(["pre-tool"], { ...io(bashStdin(fixture, "npm test", { cwd: join(wt, "removed", "deeper") })).overrides, cwd: () => storeless });
       expect(deep.result).not.toBeNull();
+      expect(readFileSync(fixture.paths.hooksLog, "utf8").trimEnd().split("\n").at(-1)).toContain(` ws=${basename(wt)} `);
       const gone = io(bashStdin(fixture, "npm test", { cwd: join(`${fixture.root}-gone`, "x") }));
       const outcome = await main(["pre-tool"], gone.overrides);
       expect(gone.printed).toHaveLength(1);
       expect(outcome.result).not.toBeNull();
     } finally {
       rmSync(wt, { recursive: true, force: true });
+      rmSync(storeless, { recursive: true, force: true });
     }
   });
 

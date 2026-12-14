@@ -244,21 +244,22 @@ export function sameAgent(line: Pick<LedgerLine, "agent_id">, agentId: string | 
 }
 
 /** Every field is derived from the lines of one agent only (rc.5 §4.3). */
+/** Every field is per agent: `deriveTailState` reads only the lines of `agentId` (the main thread is "no `agent_id`"). */
 export interface TailState {
   /**
-   * `memory_id|tool` of every memory and `rule:<code>|tool` of every rule fired in the open turn
-   * (soft_deny / confirm once per turn, also for a manual rule without a memory row).
+   * This agent's `memory_id|tool` of every memory and `rule:<code>|tool` of every rule fired in its open turn
+   * (soft_deny / confirm once per turn and per agent, also for a manual rule without a memory row).
    */
   firedKeys: Set<string>;
-  /** `scope_refs[0]` of the newest tool_ok / tool_fail line in the tail. */
+  /** `scope_refs[0]` of this agent's newest tool_ok / tool_fail line in the tail. */
   lastScopeRef: string | null;
-  /** Failures without a later success for the same `(tool, scope_ref | program token)`. */
+  /** This agent's failures without a later success of its own for the same `(tool, scope_ref | program token)`. */
   pendingFailures: Map<string, ToolFailLine>;
-  /** True when any line lies at or after `turnStartOffset`. */
+  /** True when any of this agent's lines lies at or after `turnStartOffset`. */
   openTurnHasLines: boolean;
   /**
-   * memory id → ISO `ts` of the newest `fired` line in the tail naming it — every fired line, any turn, any
-   * enforcement (the line records the call's effective level, not the row's). Source of the rc.4 advise cooldown.
+   * memory id → ISO `ts` of this agent's newest `fired` line in the tail naming it — every such fired line, any turn, any
+   * enforcement (the line records the call's effective level, not the row's). Source of the rc.4 advise cooldown, per agent.
    */
   recentFires: Map<string, string>;
 }

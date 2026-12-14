@@ -64,8 +64,8 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
   let logConfig = { debug: io.env.HARNESS_MEMORY_DEBUG === "1", max_bytes: 5 * 1024 * 1024, rotations: 3 };
   /** The workspace whose store serves `cwd`; the user-level directory is never a project store (spec §3.2). */
   const locate = (cwd: string): Workspace | null => {
-    const ws = resolveWorkspace(cwd);
-    return ws.store === null || isUserLevelDir(resolvePaths(ws.store).dir) ? null : ws;
+    const resolved = resolveWorkspace(cwd);
+    return resolved.store === null || isUserLevelDir(resolvePaths(resolved.store).dir) ? null : resolved;
   };
   const logFailure = (event: HookEvent, status: HookRunSummary["status"], detail: unknown): void => {
     if (paths === null) return;

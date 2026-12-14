@@ -507,7 +507,8 @@ async function install(ctx: CommandContext): Promise<number> {
 
   // rc.5 §3: one install per repository, from any checkout. Every step below works on the target, never on a fork.
   const target = resolveInstallTarget(ctx);
-  const run: CommandContext = target.paths === ctx.paths ? ctx : { ...ctx, paths: target.paths, config: loadConfig(target.paths.config) };
+  // Only `run.paths` is read below; the config is loaded from `run.paths.config` once its file has been ensured.
+  const run: CommandContext = target.paths === ctx.paths ? ctx : { ...ctx, paths: target.paths };
 
   const hookScriptFlag = flagString(ctx.args, "hook-script");
   const hookScript = hookScriptFlag ?? ctx.seams.hookScript ?? resolveHookScript();

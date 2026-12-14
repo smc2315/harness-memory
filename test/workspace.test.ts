@@ -76,6 +76,8 @@ describe("resolveWorkspace: the resolver matrix", () => {
           main: spec.main(f.base, f.main),
         };
         expect({ origin: ws.origin, store: ws.store, worktree: ws.worktree, main: ws.main }).toEqual(expected);
+        // `commonDir` is set exactly when `worktree` is (M1.4).
+        expect(ws.commonDir !== null).toBe(ws.worktree !== null);
       },
     );
   });

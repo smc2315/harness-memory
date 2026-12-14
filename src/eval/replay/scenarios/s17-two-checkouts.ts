@@ -65,8 +65,9 @@ export const s17 = defineScenario({
     );
     run.check("(§1) neither worktree has a .harness-memory directory", !existsSync(join(sibling, ".harness-memory")) && !existsSync(join(nested, ".harness-memory")));
 
-    const promptWs = (session: string): unknown[] => run.ledgerLines(session).flatMap((entry) => (entry.kind === "prompt" ? [entry.ws ?? null] : []));
-    run.equal("(§6) A's prompt lines (main checkout) carry no ws", promptWs("A"), [null, null]);
+    // Presence is tested, not the value: an explicit `ws: null` is not "no ws".
+    const promptWs = (session: string): unknown[] => run.ledgerLines(session).flatMap((entry) => (entry.kind === "prompt" ? ["ws" in entry ? entry.ws : "(absent)"] : []));
+    run.equal("(§6) A's prompt lines (main checkout) carry no ws", promptWs("A"), ["(absent)", "(absent)"]);
     const siblingLabel = `${basename(run.root)}-feat_x`;
     run.equal("(§6) B's prompt line carries the sibling worktree's label", promptWs("B"), [siblingLabel]);
     run.equal("(§6) C's prompt line carries the nested worktree's label", promptWs("C"), ["n"]);

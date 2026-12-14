@@ -220,13 +220,13 @@ export function gitDirectory(root: string): GitDirInfo | null {
 }
 
 /**
- * Follows a `.git` pointer file (`gitdir: <path>`, what git writes for a linked worktree or a submodule)
+ * Follows the `<root>/.git` pointer file (`gitdir: <path>`, what git writes for a linked worktree or a submodule)
  * to the directory whose `info/exclude` git reads for that work tree: the gitdir's `commondir` when it
  * names one (a worktree shares `info/` with its repository), else the gitdir itself (a submodule). Null
- * when the file is not a pointer or the directory it names does not exist. Both callers pass `<root>/.git` as
- * `pointerFile`; the parsing is `readGitPointer`'s (src/core/workspace).
+ * when the file is not a pointer or the directory it names does not exist. The parsing is `readGitPointer`'s
+ * (src/core/workspace).
  */
-export function resolveGitDirPointer(root: string, pointerFile: string): string | null {
+export function resolveGitDirPointer(root: string): string | null {
   const pointer = readGitPointer(root);
   return pointer === null ? null : (pointer.commonDir ?? pointer.gitDir);
 }
@@ -239,7 +239,7 @@ export function resolveGitDirPointer(root: string, pointerFile: string): string 
 export function gitExcludeFile(root: string): string | null {
   const info = gitDirectory(root);
   if (info === null) return null;
-  const gitDir = info.isFile ? resolveGitDirPointer(root, info.path) : info.path;
+  const gitDir = info.isFile ? resolveGitDirPointer(root) : info.path;
   return gitDir === null ? null : join(gitDir, "info", "exclude");
 }
 

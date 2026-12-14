@@ -90,16 +90,32 @@ describe("loadWorktrees (cache)", () => {
     expect(existsSync(worktreeCacheFile(stateDir, C))).toBe(false);
   });
 
-  // Review Focus 4
-  test.each([
-    ["truncated JSON", '{"v":1,"common_dir":'],
-    ["another version", JSON.stringify({ v: 2, worktrees: [{ root: "/evil", real: "/evil" }] })],
-    ["another repository", JSON.stringify({ v: 1, common_dir: "/other/.git", mtime_ms: 0, built_at_ms: T0, worktrees: [{ root: "/evil", real: "/evil" }] })],
-    ["worktrees of the wrong shape", JSON.stringify({ v: 1, common_dir: "X", mtime_ms: 0, built_at_ms: T0, worktrees: [{ root: 7 }] })],
-  ])("a cache file that cannot be trusted (%s) is rebuilt", (_name, content) => {
+  // Review Focus 4. Each case starts from a valid cache file (written by loadWorktrees, its list replaced by a marker
+  // so serving it is visible) and changes exactly one field, so each guard is proven on its own (M4.1).
+  type Cache = Record<string, unknown>;
+  const MARKER = [{ root: "/marker", real: "/marker" }];
+  function validCache(): Cache {
+    loadWorktrees(stateDir, C, T0);
+    return { ...(JSON.parse(readFileSync(worktreeCacheFile(stateDir, C), "utf8")) as Cache), worktrees: MARKER };
+  }
+
+  test("the valid cache file the cases below start from is served as it is (positive control)", () => {
+    wt(join(b, "a"));
+    writeFileSync(worktreeCacheFile(stateDir, C), JSON.stringify(validCache()));
+    expect(loadWorktrees(stateDir, C, T0 + 1)).toEqual(MARKER);
+  });
+
+  test.each<[string, (cache: Cache) => string]>([
+    ["truncated JSON", (cache) => JSON.stringify(cache).slice(0, -2)],
+    ["another `v`", (cache) => JSON.stringify({ ...cache, v: 2 })],
+    ["another repository's common_dir", (cache) => JSON.stringify({ ...cache, common_dir: join(b, "other", ".git") })],
+    ["wrong-shaped entries", (cache) => JSON.stringify({ ...cache, worktrees: [{ root: 7 }] })],
+    ["a stale mtime", (cache) => JSON.stringify({ ...cache, mtime_ms: (cache.mtime_ms as number) - 1 })],
+    ["too old", (cache) => JSON.stringify({ ...cache, built_at_ms: T0 - WORKTREE_CACHE_MS })],
+  ])("a cache file that cannot be trusted (%s) is rebuilt", (_name, change) => {
     const a = wt(join(b, "a"));
-    writeFileSync(worktreeCacheFile(stateDir, C), content);
-    expect(loadWorktrees(stateDir, C, T0).map((w) => w.root)).toEqual([slash(a)]);
+    writeFileSync(worktreeCacheFile(stateDir, C), change(validCache()));
+    expect(loadWorktrees(stateDir, C, T0 + 1).map((w) => w.root)).toEqual([slash(a)]);
   });
 
   test("a state directory that cannot be written still gives the list and never throws", () => {

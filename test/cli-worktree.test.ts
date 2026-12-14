@@ -40,6 +40,13 @@ describe("commands run from a linked worktree (rc.5 §3)", () => {
     expect(result.stderr).toContain(`workspace project-wt (worktree of ${project.root})`);
   });
 
+  test("with --root, a command run from a linked worktree still notes the workspace and carries the field (D12: keyed off the cwd)", async () => {
+    const result = await runHmAt(project, wt, ["status", "--json", "--root", project.root], clockOptions(CLI_NOW));
+    expect(result.json<StatusReport>().root).toBe(project.root);
+    expect(result.stderr).toContain(`workspace project-wt (worktree of ${project.root})`);
+    expect(result.json()).toHaveProperty("workspace", { name: "project-wt", worktree: wt, main: project.root, origin: "repository" });
+  });
+
   test("hm status adds the workspace to its line", async () => {
     const result = await runHmAt(project, join(wt), ["status"], clockOptions(CLI_NOW));
     expect(result.stdout.trim()).toMatch(/ \| workspace project-wt$/);

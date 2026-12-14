@@ -42,7 +42,7 @@ describe("gitExcludeFile", () => {
     mkdirSync(worktree, { recursive: true });
     writeFileSync(join(worktree, ".git"), `gitdir: ${worktreeGitDir}\n`);
 
-    expect(resolveGitDirPointer(worktree, join(worktree, ".git"))).toBe(join(main, ".git"));
+    expect(resolveGitDirPointer(worktree)).toBe(join(main, ".git"));
     expect(gitExcludeFile(worktree)).toBe(join(main, ".git", "info", "exclude"));
   });
 
