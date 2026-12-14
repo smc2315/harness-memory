@@ -738,6 +738,8 @@ export async function runImport(ctx: CommandContext): Promise<number> {
     if (descriptors.length > 0) {
       const descriptorFile = join(ctx.paths.dir, `import-${String(process.pid)}-${Date.now().toString(36)}.json`);
       // 0.6.0-rc.5 §4.1: nothing is written before worker.lock is held, so a busy lock leaves nothing to undo.
+      // A failed preparation is rethrown after the worker returns, so it fails the command as it did when it ran here.
+      let prepareError: { error: unknown } | null = null;
       const attempt = (waitMs: number): Promise<WorkerResult> =>
         runCliWorker(ctx, {
           command: "import",
@@ -747,17 +749,22 @@ export async function runImport(ctx: CommandContext): Promise<number> {
           maxLoops: Math.ceil(descriptors.length / LEASE_BATCH) + 2,
           workerLockWaitMs: waitMs,
           onLocked: async () => {
-            // Verbatim rows of earlier runs: with a provider configured, give the extractor another go at their bullets.
-            if (resolved?.provider) {
-              const { value } = await writeDb(
-                ctx,
-                { purpose: "import:retype", kind: "import:retype", subject: sourcePath },
-                (db, write) => requeueVerbatimEpisodes(db, descriptors, write.now),
-                (ids) => ids.length === 0
-              );
-              requeued = new Set(value);
+            try {
+              // Verbatim rows of earlier runs: with a provider configured, give the extractor another go at their bullets.
+              if (resolved?.provider) {
+                const { value } = await writeDb(
+                  ctx,
+                  { purpose: "import:retype", kind: "import:retype", subject: sourcePath },
+                  (db, write) => requeueVerbatimEpisodes(db, descriptors, write.now),
+                  (ids) => ids.length === 0
+                );
+                requeued = new Set(value);
+              }
+              writeFileSync(descriptorFile, JSON.stringify(descriptors), "utf8");
+            } catch (error) {
+              prepareError = { error };
+              throw error;
             }
-            writeFileSync(descriptorFile, JSON.stringify(descriptors), "utf8");
           },
         });
       try {
@@ -769,6 +776,7 @@ export async function runImport(ctx: CommandContext): Promise<number> {
       } finally {
         rmSync(descriptorFile, { force: true });
       }
+      if (prepareError !== null) throw (prepareError as { error: unknown }).error;
       report.worker = { busy: worker.busy, processed: worker.processed.length, waiting: worker.waiting, errors: worker.errors };
       if (ctx.debug) for (const line of renderWorkerResult(worker, report.provider)) ctx.out.note(line);
       if (worker.busy) {

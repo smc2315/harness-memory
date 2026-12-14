@@ -14,7 +14,7 @@ import { IMPORT_VERBATIM_SKIP_REASON, type ImportReport } from "../src/cli/comma
 import { runCli } from "../src/cli/main";
 import { bulletHash, buildImportDescriptor, importEpisodeId, importSourcePath, parseImportBullets } from "../src/cli/lib/import-file";
 import type { ExtractionFact } from "../src/core/extraction-types";
-import { acquireDirLock } from "../src/db/locks";
+import { acquireDirLock, inspectDirLock } from "../src/db/locks";
 import { EpisodeRepository } from "../src/db/repositories/episodes";
 import { ProposalRepository } from "../src/db/repositories/proposals";
 import { ProvenanceRepository } from "../src/db/repositories/provenance";
@@ -426,22 +426,72 @@ describe("hm import under a busy worker lock (0.6.0-rc.5 §4.1)", () => {
 
   test("the retry takes the lock when the other worker finishes in time", { timeout: 10_000 }, async () => {
     const held = await hold();
+    let released = false;
     let stdout = "";
-    const code = await runCli(["import", "--yes", "--json", "--root", project.root], {
-      cwd: project.root,
-      env: project.env,
-      isTTY: false,
-      ...clockOptions(CLI_NOW, { seams: { provider: null, workerLockWaitMs: 2_000 } }),
-      streams: {
-        stdout: (text) => {
-          stdout += text;
+    let code: number;
+    try {
+      code = await runCli(["import", "--yes", "--json", "--root", project.root], {
+        cwd: project.root,
+        env: project.env,
+        isTTY: false,
+        ...clockOptions(CLI_NOW, { seams: { provider: null, workerLockWaitMs: 2_000 } }),
+        streams: {
+          stdout: (text) => {
+            stdout += text;
+          },
+          stderr: (text) => {
+            if (!released && text.includes("waiting up to")) {
+              released = true;
+              held.release();
+            }
+          },
         },
-        stderr: (text) => {
-          if (text.includes("waiting up to")) held.release();
-        },
-      },
-    });
+      });
+    } finally {
+      if (!released) held.release();
+    }
+    expect(released).toBe(true);
     expect(code).toBe(0);
     expect((JSON.parse(stdout) as ImportReport).worker).toMatchObject({ busy: false });
+  });
+
+  test("a failed preparation under worker.lock fails the import and writes nothing", { timeout: 20_000 }, async () => {
+    // Park two verbatim rows first; the provider run then has to requeue them under worker.lock.
+    const first = await runHm(project, ["import", "--yes", "--json"], clockOptions(CLI_NOW, { seams: { provider: null } }));
+    expect(first.code).toBe(0);
+    const state = () =>
+      readProject(project, (db) => {
+        const episodes = new EpisodeRepository(db);
+        const provenance = new ProvenanceRepository(db);
+        return new MemoryRepository(db).list().map((memory) => {
+          const episode = episodes.getById(provenance.listForMemory(memory.id)[0]!.episodeId)!;
+          return [memory.id, memory.status, episode.status, episode.skipReason];
+        });
+      });
+    const before = await state();
+    expect(before).toHaveLength(2);
+    // db.lock is held while the requeue runs (it fails after the CLI's 5 s wait) and released 2 s later: rc.5's first
+    // cut then went on to write verbatim rows and exit 0. The failed requeue must fail the command instead.
+    const dbHeld = await acquireDirLock(project.paths.dbLock, { purpose: "test", waitMs: 0, now: () => CLI_NOW });
+    let dbReleased = false;
+    const releaseDb = () => {
+      if (!dbReleased) {
+        dbReleased = true;
+        dbHeld.release();
+      }
+    };
+    const timer = setTimeout(releaseDb, 7_000);
+    let failed: Awaited<ReturnType<typeof runHm>>;
+    try {
+      failed = await runHm(project, ["import", "--yes", "--json"], clockOptions(CLI_NOW, { seams: { provider: importProvider(), workerLockWaitMs: 30 } }));
+    } finally {
+      clearTimeout(timer);
+      releaseDb();
+    }
+    expect(failed.code).toBe(75);
+    expect(failed.stderr).toContain("database lock is busy");
+    expect(await state()).toEqual(before); // no new row, the parked episodes still parked
+    expect(readdirSync(project.paths.dir).filter((name) => name.startsWith("import-"))).toEqual([]);
+    expect(inspectDirLock(project.paths.workerLock).state).toBe("free");
   });
 });
