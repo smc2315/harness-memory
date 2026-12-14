@@ -9,6 +9,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { DB_FILE_NAME, findProjectRoot, HARNESS_DIR_NAME, resolvePaths, type HarnessPaths } from "../../core/paths";
+import { readGitPointer } from "../../core/workspace";
 
 export const PACKAGE_NAME = "harness-memory";
 export const HOOK_SCRIPT_NAME = "hook.js";
@@ -190,29 +191,12 @@ export function gitDirectory(root: string): GitDirInfo | null {
  * Follows a `.git` pointer file (`gitdir: <path>`, what git writes for a linked worktree or a submodule)
  * to the directory whose `info/exclude` git reads for that work tree: the gitdir's `commondir` when it
  * names one (a worktree shares `info/` with its repository), else the gitdir itself (a submodule). Null
- * when the file is not a pointer or the directory it names does not exist.
+ * when the file is not a pointer or the directory it names does not exist. Both callers pass `<root>/.git` as
+ * `pointerFile`; the parsing is `readGitPointer`'s (src/core/workspace).
  */
 export function resolveGitDirPointer(root: string, pointerFile: string): string | null {
-  let content: string;
-  try {
-    content = readFileSync(pointerFile, "utf8");
-  } catch {
-    return null;
-  }
-  const match = content.match(/^gitdir:[ \t]*(.+?)[ \t]*$/m);
-  if (match === null) return null;
-  const gitDir = resolve(root, match[1]!);
-  if (!existsSync(gitDir)) return null;
-  try {
-    const common = readFileSync(join(gitDir, "commondir"), "utf8").trim();
-    if (common.length > 0) {
-      const commonDir = resolve(gitDir, common);
-      if (existsSync(commonDir)) return commonDir;
-    }
-  } catch {
-    // no commondir file: the gitdir is the repository itself (submodule) and holds info/ directly
-  }
-  return gitDir;
+  const pointer = readGitPointer(root);
+  return pointer === null ? null : (pointer.commonDir ?? pointer.gitDir);
 }
 
 /**
