@@ -19,14 +19,16 @@ import { dirname, join, resolve } from "node:path";
 
 import { DEFAULT_CONFIG, loadConfig, mergeConfig, type HarnessConfig } from "../../core/config";
 import { EXIT_CODES } from "../../core/errors";
-import { stateDirectories, TARGET_USER_VERSION, type HarnessPaths } from "../../core/paths";
+import { HARNESS_DIR_NAME, pathKey, resolvePaths, stateDirectories, TARGET_USER_VERSION, type HarnessPaths } from "../../core/paths";
 import type { AutonomyLevel, MemoryType, ProbeResult } from "../../core/vocabulary";
+import { resolveWorkspace, type Workspace } from "../../core/workspace";
 import { META_KEYS, MetaRepository } from "../../db/repositories/meta";
 import type { Store } from "../../db/store";
 import { normalizeProbe, selectProvider, writeProbeCache, type ExtractionProvider } from "../../dream/extract/providers";
 import type { CommandContext, NpmRunResult } from "../context";
 import { flagBoolean, flagString, type OptionSpecs } from "../lib/args";
 import { AUTO_MEMORY_ACTIVATE_TYPES, AUTO_MEMORY_DEFAULT_TYPES, AUTO_MEMORY_INDEX_FILE, listAutoMemoryNotes, locateAutoMemory, selectAutoMemoryNotes } from "../lib/auto-memory";
+import { CliInputError, guard, usageError } from "../lib/cli-error";
 import { probeGuidance, readSnapshotFacts } from "../lib/diagnostics";
 import { readManifest, sha256File, writeManifest, type InstallManifest, type ManifestFile } from "../lib/manifest";
 import { formatMs, pluralize } from "../lib/output";
@@ -104,6 +106,73 @@ export interface InstallReport {
   probe: { provider: string | null; result: ProbeResult | null; skipped: boolean; guidance: string | null; detail?: string | null };
   self_test: SelfTestResult | { skipped: true; reason: string };
   warnings: string[];
+  /** The linked worktree the command was run from when it installed for the repository (rc.5 §3), else null. */
+  worktree: string | null;
+  /** A worktree-local `.harness-memory` the repository's store makes unused, with the commands that reach it; never read or written. */
+  fork: { path: string; commands: string[] } | null;
+}
+
+export interface InstallTarget {
+  paths: HarnessPaths;
+  /** The linked worktree the command was run from when it installs for the repository, else null. */
+  worktree: string | null;
+  /** `<worktree>/.harness-memory` when it exists and is not the target store, else null. */
+  fork: string | null;
+}
+
+/** True when `path` is `dir` itself or lies below it (real-path identity, at a `/` boundary). */
+function isWithin(path: string, dir: string): boolean {
+  const key = pathKey(path);
+  const base = pathKey(dir);
+  return key === base || key.startsWith(base.endsWith("/") ? base : `${base}/`);
+}
+
+/**
+ * D17: the registered hook script serves every checkout, so a default script (not the `--hook-script` flag; the test
+ * seam counts as the default) inside a linked worktree that has a main checkout would die with that worktree. Returns
+ * the reason when that holds for `workspace` (the cwd's), else null. `hm install` refuses; `hm doctor --fix` does not re-point.
+ */
+export function hookScriptInWorktree(workspace: Workspace, hookScript: string): { message: string; hint: string } | null {
+  if (
+    workspace.worktree === null ||
+    workspace.main === null ||
+    !(workspace.origin === "repository" || workspace.origin === "fork" || workspace.origin === "none") ||
+    !isWithin(hookScript, workspace.worktree)
+  ) {
+    return null;
+  }
+  return {
+    message: `the hook script ${hookScript} is inside the worktree ${workspace.worktree}; it would be registered for every checkout and is deleted with the worktree`,
+    hint: "install harness-memory outside the worktree, or pass --hook-script <path>",
+  };
+}
+
+/**
+ * Where `hm install` installs (rc.5 §3, D12): once per repository. A literal root (`--root`, a store-dir `--db`) inside a
+ * linked worktree that has a main checkout is refused (usageError, exit 2). Otherwise a worktree-local store at the
+ * worktree root (origin `fork`) gives way to the main checkout; every other origin keeps `ctx.paths` (for `none` the CLI
+ * already resolved the main checkout). A `<worktree>/.harness-memory` that is not the target is reported, never touched.
+ */
+export function resolveInstallTarget(ctx: CommandContext): InstallTarget {
+  if (ctx.literalRoot) {
+    const at = resolveWorkspace(ctx.paths.root);
+    if (at.worktree !== null && at.main !== null) {
+      throw usageError(
+        `${ctx.paths.root} is in a linked worktree of ${at.main}; harness-memory is installed once per repository`,
+        `run \`hm install --host claude\` from the worktree, or pass --root ${at.main}`
+      );
+    }
+  }
+  const workspace = ctx.workspace;
+  const forRepository =
+    workspace.worktree !== null &&
+    workspace.main !== null &&
+    (ctx.literalRoot ? pathKey(ctx.paths.root) === pathKey(workspace.main) : workspace.origin === "repository" || workspace.origin === "fork" || workspace.origin === "none");
+  const paths = !ctx.literalRoot && workspace.origin === "fork" && workspace.main !== null ? resolvePaths(workspace.main) : ctx.paths;
+  if (!forRepository || workspace.worktree === null) return { paths, worktree: null, fork: null };
+  const local = join(workspace.worktree, HARNESS_DIR_NAME);
+  const fork = existsSync(local) && pathKey(local) !== pathKey(paths.dir) ? local : null;
+  return { paths, worktree: workspace.worktree, fork };
 }
 
 export interface NpmSpawnPlan {
@@ -374,6 +443,11 @@ export function renderInstallReport(report: InstallReport): string[] {
   const lines: string[] = [];
   lines.push(`harness-memory ${report.version} ${report.ok ? "installed" : "installed with problems"} for Claude Code`);
   lines.push(`  project     ${report.root}`);
+  if (report.worktree !== null) lines.push(`  worktree    ${report.worktree} (installed for the repository)`);
+  if (report.fork !== null) {
+    lines.push(`  fork        ${report.fork.path} is not used while the repository has a store`);
+    for (const command of report.fork.commands) lines.push(`              ${command}`);
+  }
   lines.push(`  hooks       ${report.events.length} events → ${report.settings_file} (${report.hook_form} form${report.shell === null ? "" : `, shell ${report.shell}`}${report.replaced_entries > 0 ? `, replaced ${report.replaced_entries} earlier entries` : ""})`);
   lines.push(`  node        ${report.node}${report.claude_version === null ? "" : `  (claude ${report.claude_version})`}`);
   lines.push(`  hook script ${report.hook_script}`);
@@ -413,6 +487,10 @@ export function renderInstallReport(report: InstallReport): string[] {
 }
 
 export async function runInstall(ctx: CommandContext): Promise<number> {
+  return guard(ctx, () => install(ctx));
+}
+
+async function install(ctx: CommandContext): Promise<number> {
   const host = flagString(ctx.args, "host") ?? "claude";
   if (host !== "claude") {
     ctx.out.error(`install --host ${host}: not in this build (v1 ships the Claude Code host; codex/opencode/all arrive later)`);
@@ -427,7 +505,13 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
   const withEmbeddings = flagBoolean(ctx.args, "with-embeddings");
   const warnings: string[] = [];
 
-  const hookScript = flagString(ctx.args, "hook-script") ?? ctx.seams.hookScript ?? resolveHookScript();
+  // rc.5 §3: one install per repository, from any checkout. Every step below works on the target, never on a fork.
+  const target = resolveInstallTarget(ctx);
+  // Only `run.paths` is read below; the config is loaded from `run.paths.config` once its file has been ensured.
+  const run: CommandContext = target.paths === ctx.paths ? ctx : { ...ctx, paths: target.paths };
+
+  const hookScriptFlag = flagString(ctx.args, "hook-script");
+  const hookScript = hookScriptFlag ?? ctx.seams.hookScript ?? resolveHookScript();
   if (!existsSync(hookScript)) {
     ctx.out.error(`hook script not found: ${hookScript}`);
     ctx.out.note("hint: run `npm run build` in the harness-memory package (dist/hook.js is the registered launcher), or pass --hook-script <path>");
@@ -437,6 +521,9 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
   for (const [name, file] of Object.entries(siblings)) {
     if (!existsSync(file)) warnings.push(`${name} bundle missing next to the hook script: ${file}`);
   }
+  // D17: the registered script serves every checkout; one inside a worktree dies with it. Only --hook-script overrides.
+  const inWorktree = hookScriptFlag === null ? hookScriptInWorktree(ctx.workspace, hookScript) : null;
+  if (inWorktree !== null) throw new CliInputError(inWorktree.message, { exitCode: EXIT_CODES.error, hint: inWorktree.hint });
   if (PER_VERSION_PATH.test(hookScript)) {
     warnings.push(
       `hook script path changes when the package is upgraded (pnpm, npx and yarn's .yarn/ layout keep one directory per version): run \`hm install --host claude\` again after upgrading harness-memory, or \`hm doctor --fix\` once the hooks report a missing script`
@@ -445,13 +532,13 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
 
   // What the last install left behind (null on a first install): the version that wrote config.json's defaults, and
   // what that run created, so a re-run's manifest keeps the record uninstall needs. Read before anything is rewritten.
-  const previous = readManifest(ctx.paths.manifest);
+  const previous = readManifest(run.paths.manifest);
   // Read-only look under the host's config directory: drives the §4.2 allow-list default below and the import hint in the report.
-  const autoMemory = detectAutoMemory(ctx);
+  const autoMemory = detectAutoMemory(run);
 
   // 1 directories (+ .gitignore) + config
-  for (const dir of stateDirectories(ctx.paths)) mkdirSync(dir, { recursive: true });
-  const gitIgnore = ensureStateGitignore(ctx.paths);
+  for (const dir of stateDirectories(run.paths)) mkdirSync(dir, { recursive: true });
+  const gitIgnore = ensureStateGitignore(run.paths);
   const embeddings = { requested: withEmbeddings, installed: false, output: null as string | null };
   let configPatch: Record<string, unknown> | null = null;
   if (withEmbeddings) {
@@ -470,17 +557,17 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
       else warnings.push(`npm install @xenova/transformers failed; embeddings stay disabled (${npm.output.split("\n").slice(-1)[0] ?? "no output"})`);
     }
   }
-  const autonomyMigratedFrom = autonomyLevelMigration(ctx.paths.config, previous);
+  const autonomyMigratedFrom = autonomyLevelMigration(run.paths.config, previous);
   if (autonomyMigratedFrom !== null) configPatch = { ...(configPatch ?? {}), autonomy_level: "full" satisfies AutonomyLevel };
-  const autoActivateDefault = autoActivateTypesMigration(ctx.paths.config, autoMemory);
+  const autoActivateDefault = autoActivateTypesMigration(run.paths.config, autoMemory);
   if (autoActivateDefault !== null) configPatch = { ...(configPatch ?? {}), extraction: { auto_activate_types: autoActivateDefault } };
-  const configFile = ensureConfigFile(ctx.paths, configPatch);
-  const config = loadConfig(ctx.paths.config);
+  const configFile = ensureConfigFile(run.paths, configPatch);
+  const config = loadConfig(run.paths.config);
 
   // 2 database + snapshot
-  const store = createCliStore({ paths: ctx.paths, config, clock: ctx.clock, stderr: ctx.stderr });
+  const store = createCliStore({ paths: run.paths, config, clock: ctx.clock, stderr: ctx.stderr });
   const database = await migrateForInstall(store, ctx.version);
-  const snapshotFacts = readSnapshotFacts(ctx.paths, ctx.nowMs());
+  const snapshotFacts = readSnapshotFacts(run.paths, ctx.nowMs());
 
   // 3 hooks
   const claudeVersion = (ctx.seams.detectClaudeVersion ?? detectClaudeVersion)();
@@ -491,22 +578,22 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
   if (ctx.execPath.includes("/Cellar/")) {
     warnings.push(`Homebrew node: \`brew upgrade node\` removes ${ctx.execPath}, which the hooks pin; afterwards run \`hm doctor --fix\` (or \`hm install --host claude\`) in each project`);
   }
-  const settingsFile = userScope ? userSettingsFile(ctx.env) : projectSettingsFile(ctx.paths.root);
+  const settingsFile = userScope ? userSettingsFile(ctx.env) : projectSettingsFile(run.paths.root);
   const current = readSettingsFile(settingsFile);
   const merged = mergeHarnessHooks(current.settings, spec);
   writeSettingsFile(settingsFile, merged.settings);
   if (ctx.platform === "win32" && gitBash === null) warnings.push("Git Bash not found: Claude Code will use its PowerShell tool; pitfalls learned under bash still fire (canonical tool `bash`)");
 
   // 4 git exclude (project scope; a worktree's / submodule's .git pointer is followed to the repository's info/exclude)
-  const gitExclude = userScope ? null : ensureGitExclude(ctx.paths.root);
-  if (!userScope && gitExclude === null && gitDirectory(ctx.paths.root) !== null) {
+  const gitExclude = userScope ? null : ensureGitExclude(run.paths.root);
+  if (!userScope && gitExclude === null && gitDirectory(run.paths.root) !== null) {
     warnings.push(`${GIT_EXCLUDE_LINE} was not added to git's exclude file (.git is a pointer whose gitdir could not be resolved); add the line to .gitignore so the hooks' local paths are never committed`);
   }
 
   // 5 manifest
   const files: ManifestFile[] = [
     { path: settingsFile, role: "settings", sha256: sha256File(settingsFile), created: !current.existed || previousSettingsCreated(previous, settingsFile) },
-    { path: ctx.paths.config, role: "config", sha256: sha256File(ctx.paths.config), created: configFile.created },
+    { path: run.paths.config, role: "config", sha256: sha256File(run.paths.config), created: configFile.created },
     { path: gitIgnore.path, role: "git_ignore", sha256: sha256File(gitIgnore.path), created: gitIgnore.created },
     { path: hookScript, role: "hook_script", sha256: sha256File(hookScript), created: false },
     { path: siblings.worker, role: "worker_script", sha256: sha256File(siblings.worker), created: false },
@@ -518,7 +605,7 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
     installed_at: ctx.clock(),
     host: "claude",
     scope: userScope ? "user" : "project",
-    root: ctx.paths.root,
+    root: run.paths.root,
     node: ctx.execPath,
     hook_script: hookScript,
     hook_form: form,
@@ -529,14 +616,14 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
     git_exclude: gitExclude === null ? null : { path: gitExclude.path, line: GIT_EXCLUDE_LINE, added: gitExclude.added || previousExcludeAdded(previous, gitExclude.path) },
     files,
   };
-  writeManifest(ctx.paths.manifest, manifest);
+  writeManifest(run.paths.manifest, manifest);
 
   // 6 probe
   let probe: InstallReport["probe"] = { provider: null, result: null, skipped: true, guidance: null };
   if (!flagBoolean(ctx.args, "skip-probe")) {
-    const provider = ctx.seams.provider !== undefined ? ctx.seams.provider : selectProvider(config, { paths: ctx.paths });
+    const provider = ctx.seams.provider !== undefined ? ctx.seams.provider : selectProvider(config, { paths: run.paths });
     try {
-      probe = { ...(await probeForInstall(store, ctx.paths, config, ctx.clock(), provider)), skipped: false };
+      probe = { ...(await probeForInstall(store, run.paths, config, ctx.clock(), provider)), skipped: false };
     } catch (error) {
       probe = { provider: provider?.name ?? null, result: null, skipped: false, guidance: null };
       warnings.push(`provider probe failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -549,14 +636,14 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
     selfTest = { skipped: true, reason: "--skip-self-test" };
   } else {
     const runner = ctx.seams.selfTest ?? runHookSelfTest;
-    const outcome = runner({ paths: ctx.paths, hookScript, execPath: ctx.execPath, event: "session-start", env: ctx.env });
+    const outcome = runner({ paths: run.paths, hookScript, execPath: ctx.execPath, event: "session-start", env: ctx.env });
     selfTest = outcome ?? { skipped: true, reason: "no self-test runner" };
   }
 
   const report: InstallReport = {
     ok: warnings.every((warning) => !warning.startsWith("npm install")) && ("skipped" in selfTest || selfTest.ok),
     version: ctx.version,
-    root: ctx.paths.root,
+    root: run.paths.root,
     scope: userScope ? "user" : "project",
     settings_file: settingsFile,
     hook_script: hookScript,
@@ -567,7 +654,7 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
     events: manifest.events,
     replaced_entries: merged.replaced,
     config: {
-      path: ctx.paths.config,
+      path: run.paths.config,
       created: configFile.created,
       embeddings_enabled: config.embeddings.enabled,
       autonomy_level: config.autonomy_level,
@@ -575,16 +662,18 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
     },
     auto_activate_types_defaulted: autoActivateDefault,
     embeddings,
-    database: { path: ctx.paths.db, user_version: database.userVersion, migrated_from: database.migratedFrom, backup: database.backup, snapshot_built: database.snapshotBuilt },
+    database: { path: run.paths.db, user_version: database.userVersion, migrated_from: database.migratedFrom, backup: database.backup, snapshot_built: database.snapshotBuilt },
     snapshot_counts:
       snapshotFacts.counts === null ? null : { active: snapshotFacts.counts.active, candidates: snapshotFacts.counts.candidates, unreachable: snapshotFacts.counts.unreachable },
     git_exclude: gitExclude,
     git_ignore: gitIgnore,
     auto_memory: autoMemory,
-    manifest: ctx.paths.manifest,
+    manifest: run.paths.manifest,
     probe,
     self_test: selfTest,
     warnings,
+    worktree: target.worktree,
+    fork: target.fork === null || target.worktree === null ? null : { path: target.fork, commands: [`hm memory:export --root ${target.worktree}`, `hm uninstall --purge --root ${target.worktree}`] },
   };
   ctx.out.result(report, renderInstallReport);
   return report.ok ? EXIT_CODES.ok : EXIT_CODES.error;

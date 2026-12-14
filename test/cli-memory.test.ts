@@ -47,7 +47,7 @@ async function memoryById(id: string) {
 }
 
 describe("hm memory:add", () => {
-  // Mutations never conjure a database (install / db:migrate do); every test starts from an empty v22 store.
+  // Mutations never conjure a database (only install does); every test starts from an empty v22 store.
   beforeEach(async () => {
     await seedProject(project, () => {});
   });
@@ -181,6 +181,18 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
     expect(excerptMatchText("e6 [assistant] run pnpm test instead of npm test")).toBeNull();
     expect(excerptMatchText("e0 [marker] session_start")).toBeNull();
     expect(excerptMatchText("")).toBeNull();
+  });
+
+  test("a path tool's stored digest is audited as one ref, the way the hook builds it", () => {
+    expect(excerptEvidence(["e4 [tool_ok] edit: src/my file.ts → ok"]).toolLines[0]?.scope_refs).toEqual(["src/my file.ts"]);
+    expect(excerptEvidence(["e4 [tool_ok] edit: C:/elsewhere/x.ts → ok"]).toolLines[0]?.scope_refs).toEqual([]);
+    // a real file whose name starts with a brace keeps its ref, as in the hook
+    expect(excerptEvidence(["e4 [tool_ok] edit: src/{x}.ts → ok", "e5 [tool_ok] edit: {x}.ts → ok"]).toolLines.map((line) => line.scope_refs)).toEqual([["src/{x}.ts"], ["{x}.ts"]]);
+  });
+
+  test("a Grep or Glob line without a path stored its JSON input as the digest and no ref: the audit derives none either (m4)", () => {
+    expect(excerptEvidence(['e4 [tool_ok] grep: {"pattern":"TODO","glob":"src/a.ts"} → ok']).toolLines[0]?.scope_refs).toEqual([]);
+    expect(excerptEvidence(['e5 [tool_fail] glob class=other sig=x input: {"pattern":"src/**/x.ts"} error: none']).toolLines[0]?.scope_refs).toEqual([]);
   });
 
   test("excerptEvidence rebuilds V13's evidence: every tool excerpt a tool line, the first prompt excerpt the prompt leg with its flags", () => {

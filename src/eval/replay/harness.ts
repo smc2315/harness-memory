@@ -32,6 +32,7 @@ import { MemoryRepository, type CreateMemoryInput, type MemoryRecord } from "../
 import { loadLedgerFixture, loadRecordedOutputs, materializeOutput, refResolver, turnKeysOf, turnLines, type RecordedOutputs } from "./fixtures";
 import { compareLedgerLines, scriptTurn } from "./ledger-script";
 import type { HookCall, ReplayCheck, TurnRecord } from "./types";
+import { writeLinkedWorktree } from "./worktree-fixture";
 
 export const REPLAY_T0 = "2026-11-08T10:00:00.000Z";
 
@@ -54,7 +55,7 @@ export interface ToolCallInput {
   tool: string;
   /** Bash / PowerShell command. */
   command?: string;
-  /** Repository-relative path for Write / Edit / Read (joined onto the project root). */
+  /** Repository-relative path for Write / Edit / Read (joined onto the session's checkout, the project root by default). */
   path?: string;
   url?: string;
   input?: Record<string, unknown>;
@@ -66,6 +67,8 @@ export interface ToolCallInput {
   error?: string;
   isInterrupt?: boolean;
   at?: string;
+  /** Sent as stdin `agent_id` (a subagent's call); absent for the main thread. */
+  agentId?: string;
 }
 
 export interface TurnOptions {
@@ -113,6 +116,10 @@ export class ScenarioRun {
   readonly created = new Map<string, string[]>();
   private readonly turnByEpisode = new Map<string, string>();
   private readonly startedSessions = new Set<string>();
+  /** session → the checkout its hooks run in (stdin cwd); absent: the project root. */
+  private readonly checkouts = new Map<string, string>();
+  /** Sibling worktrees live outside `root`: the run's cleanup removes them too. */
+  private readonly siblings: string[] = [];
   private readonly store: Store;
   private readonly keep: boolean;
   private readonly log: (line: string) => void;
@@ -229,6 +236,29 @@ export class ScenarioRun {
   }
 
   // -------------------------------------------------------------------------------------------
+  // Checkouts (fake linked worktrees of the project)
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * A fake linked worktree of the project (creates <root>/.git/ on first use). "nested": <root>/.claude/worktrees/<name>;
+   * "sibling": `${root}-${name}`, removed by the run's cleanup. Returns its root.
+   */
+  addWorktree(name: string, placement: "nested" | "sibling"): string {
+    const dir = placement === "nested" ? join(this.root, ".claude", "worktrees", name) : `${this.root}-${name}`;
+    if (placement === "sibling") this.siblings.push(dir);
+    return writeLinkedWorktree(this.root, dir, name);
+  }
+
+  /** From now on this session's hooks get stdin cwd = dir, and a tool call's `path` is joined onto dir. */
+  useCheckout(session: string, dir: string): void {
+    this.checkouts.set(session, dir);
+  }
+
+  private checkoutOf(session: string): string {
+    return this.checkouts.get(session) ?? this.root;
+  }
+
+  // -------------------------------------------------------------------------------------------
   // Hooks (real entry point, in-process)
   // -------------------------------------------------------------------------------------------
 
@@ -255,7 +285,7 @@ export class ScenarioRun {
     const full: ClaudeCodeHookStdin = {
       session_id: this.sessionId(session),
       transcript_path: join(this.root, "transcript.jsonl"),
-      cwd: this.root,
+      cwd: this.checkoutOf(session),
       hook_event_name: CLAUDE_CODE_EVENT_NAMES[event],
       permission_mode: "default",
       ...stdin,
@@ -291,11 +321,11 @@ export class ScenarioRun {
     return this.hook("prompt", session, { prompt: text, prompt_id: options.promptId }, { at: options.at });
   }
 
-  private toolStdin(call: ToolCallInput): Partial<ClaudeCodeHookStdin> {
+  private toolStdin(call: ToolCallInput, session: string): Partial<ClaudeCodeHookStdin> {
     let input: Record<string, unknown>;
     if (call.input !== undefined) input = call.input;
     else if (call.command !== undefined) input = { command: call.command, description: "replay" };
-    else if (call.path !== undefined) input = { file_path: join(this.root, ...call.path.split("/")), content: "" };
+    else if (call.path !== undefined) input = { file_path: join(this.checkoutOf(session), ...call.path.split("/")), content: "" };
     else if (call.url !== undefined) input = { url: call.url };
     else input = {};
     this.toolUseCounter += 1;
@@ -304,16 +334,17 @@ export class ScenarioRun {
       tool_input: input,
       tool_use_id: call.toolUseId ?? `tu-${this.scenarioId}-${String(this.toolUseCounter)}`,
       ...(call.permissionMode !== undefined ? { permission_mode: call.permissionMode } : {}),
+      ...(call.agentId !== undefined ? { agent_id: call.agentId } : {}),
     };
   }
 
   preTool(session: string, call: ToolCallInput): Promise<HookCall> {
-    return this.hook("pre-tool", session, this.toolStdin(call), { at: call.at });
+    return this.hook("pre-tool", session, this.toolStdin(call, session), { at: call.at });
   }
 
   /** PostToolUse, or PostToolUseFailure when `error` is given. */
   postTool(session: string, call: ToolCallInput): Promise<HookCall> {
-    const stdin = this.toolStdin(call);
+    const stdin = this.toolStdin(call, session);
     if (call.error !== undefined) {
       return this.hook("post-tool-failure", session, { ...stdin, tool_response: call.response ?? "", error: call.error, is_interrupt: call.isInterrupt === true }, { at: call.at });
     }
@@ -342,7 +373,7 @@ export class ScenarioRun {
     if (startMarker !== undefined && startMarker.kind === "marker" && options.skipSessionStart !== true && !this.startedSessions.has(session)) {
       calls.push(await this.sessionStart(session, { source: startMarker.detail ?? "startup" }));
     }
-    for (const event of scriptTurn(lines, { root: this.root })) {
+    for (const event of scriptTurn(lines, { root: this.checkoutOf(session) })) {
       calls.push(await this.hook(event.event, session, event.stdin));
     }
 
@@ -509,10 +540,12 @@ export class ScenarioRun {
 
   cleanup(): void {
     if (this.keep) return;
-    try {
-      rmSync(this.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    } catch {
-      // a lingering handle on Windows; the temp directory is reclaimed by the OS
+    for (const dir of [this.root, ...this.siblings]) {
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // a lingering handle on Windows; the temp directory is reclaimed by the OS
+      }
     }
   }
 }

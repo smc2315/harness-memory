@@ -32,7 +32,7 @@ export interface ParsedArgs {
 export const GLOBAL_OPTIONS: OptionSpecs = {
   json: { type: "boolean", description: "Print machine-readable JSON instead of text" },
   db: { type: "string", description: "Path to memory.sqlite (default: <project>/.harness-memory/memory.sqlite)", placeholder: "<path>" },
-  root: { type: "string", description: "Project root (default: the nearest ancestor holding .harness-memory or .git)", placeholder: "<dir>" },
+  root: { type: "string", description: "Project root, taken literally (default: the store of the repository the current directory belongs to)", placeholder: "<dir>" },
   help: { type: "boolean", description: "Show help for the command", alias: "h" },
 };
 

@@ -18,7 +18,7 @@ import { extractionRunId } from "../src/core/ids";
 import type { LedgerLine } from "../src/core/ledger-types";
 import { ledgerFile, queueFile, rawFile, resolvePaths, stateDirectories, type HarnessPaths } from "../src/core/paths";
 import type { ProbeResult } from "../src/core/vocabulary";
-import { acquireDirLock } from "../src/db/locks";
+import { acquireDirLock, inspectDirLock } from "../src/db/locks";
 import { getDbGeneration, getMeta, hasWriteOp } from "../src/db/meta";
 import { EpisodeRepository, type EpisodeRecord } from "../src/db/repositories/episodes";
 import { ExtractionRunRepository } from "../src/db/repositories/runs";
@@ -272,6 +272,20 @@ describe("worker extract", () => {
       expect(new EpisodeRepository(db).getById(descriptor.id)?.status).toBe("extracted");
       expect(new EpisodeRepository(db).getById(second.id)?.status).toBe("extracted");
     });
+  });
+
+  test("a cached 'missing' from a worker without a binary does not stop a worker that has one", async () => {
+    queueEpisode(s01);
+    await worker({ provider: null });
+    const store = composeStore({ paths, config, logger: silentWorkerLogger, clock });
+    await store.read((db) => expect(getMeta(db, "last_probe_result")).toBe("missing"));
+    clockNow = "2026-11-08T15:01:00.000Z"; // one minute later: well inside PROBE_FAILURE_CACHE_MS
+    const good = fakeProvider({ probe: "ok", extract: () => ({ status: "ok", raw: JSON.stringify(outputFixture([factFixture({ evidence_refs: ["e1"] })])) }) });
+    const result = await worker({ provider: good });
+    expect(good.probes).toBe(1);
+    expect(result.processed).toHaveLength(1);
+    expect(result.waiting).toBeNull();
+    await store.read((db) => expect(getMeta(db, "last_probe_result")).toBe("ok"));
   });
 
   test("a provider timeout marks the episode failed with a 1 h backoff; the third failure is dead", async () => {
@@ -676,6 +690,28 @@ describe("worker extract", () => {
     } finally {
       held.release();
     }
+  });
+
+  test("onLocked runs once, under worker.lock, before the command", async () => {
+    const seen: string[] = [];
+    const result = await worker({ onLocked: () => { seen.push(inspectDirLock(paths.workerLock, { now: clock }).state); } });
+    expect(seen).toEqual(["held"]);
+    expect(result.exitCode).toBe(0);
+  });
+
+  test("a busy worker never calls onLocked; a throw in onLocked is the run's error", async () => {
+    const held = await acquireDirLock(paths.workerLock, { purpose: "test", waitMs: 0, now: clock });
+    let calls = 0;
+    try {
+      expect((await worker({ onLocked: () => { calls += 1; } })).busy).toBe(true);
+    } finally {
+      held.release();
+    }
+    expect(calls).toBe(0);
+    const failed = await worker({ onLocked: () => { throw new Error("prepare failed"); } });
+    expect(failed.exitCode).toBe(1);
+    expect(failed.errors.join("\n")).toContain("prepare failed");
+    expect(inspectDirLock(paths.workerLock, { now: clock }).state).toBe("free");
   });
 
   test("no provider: episodes wait and the probe cache records `missing`", async () => {

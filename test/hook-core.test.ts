@@ -2,24 +2,27 @@
  * In-process hook runs with synthetic Claude Code stdin against a fixture snapshot (plan §4 B2 tests).
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { runHook, spawnedByWorker, summarizeHookResult, WORKER_PID_MAX_AGE_MS, type HookResult } from "../src/adapters/hook-core";
+import { createRuntime, runHook, spawnedByWorker, summarizeHookResult, WORKER_PID_MAX_AGE_MS, type HookResult } from "../src/adapters/hook-core";
 import type { BeforeModelDiagnostics } from "../src/activation/before-model";
 import { formatHookLogLine } from "../src/adapters/hook-io";
 import { parseHookLogLine } from "../src/cli/lib/hooks-log";
 import { normalizeClaudeCode, renderClaudeCode } from "../src/adapters/hosts/claude-code";
 import type { EpisodeDescriptor } from "../src/core/episode-types";
 import type { ClaudeCodeHookStdin, NormalizedHookInput } from "../src/core/hook-types";
-import { LEDGER_LIMITS, type FiredLine, type PromptLine, type ToolFailLine, type ToolOkLine } from "../src/core/ledger-types";
+import { LEDGER_LIMITS, type FiredLine, type PromptLine, type SessionState, type ToolFailLine, type ToolOkLine } from "../src/core/ledger-types";
 import { episodeId } from "../src/core/ids";
+import { resolveWorkspace } from "../src/core/workspace";
 import { appendLedgerLine } from "../src/dream/ledger";
 import { main } from "../src/hook";
-import { assistantLine } from "./helpers/ledger-fixture";
+import { readSessionState, sessionMoved, writeSessionState } from "../src/adapters/session-state";
+import { assistantLine, promptLine } from "./helpers/ledger-fixture";
+import { writeLinkedWorktree } from "./helpers/worktree-fixture";
 import {
   bashStdin,
   claudeStdin,
@@ -144,6 +147,18 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
   let fixture: HarnessFixture;
   let recording: RecordingRuntime;
 
+  const cooledPitfall = fixtureMemory({
+    id: "99999999-cooled-pitfall",
+    type: "pitfall",
+    authority: "auto",
+    enforcement: "advise",
+    knowledge_kind: "correction",
+    summary: "Rebase onto origin/main before opening the merge request",
+    details: "The branch protection rejects merge commits.",
+    signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git rebase" },
+    lifecycle_triggers: ["before_tool"],
+  });
+
   async function run(stdin: ClaudeCodeHookStdin): Promise<HookResult> {
     const input = normalize(stdin);
     return runHook(input.event, input, recording.runtime);
@@ -257,17 +272,6 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
   });
 
   test("advise cooldown (rc.4 §1.4): an auto advise row fires once per advise_repeat_hours per session — the repeat leaves no fired line and no fired entry, the row is delivered again after the window and once the fire has left the 256 KiB tail", async () => {
-    const cooledPitfall = fixtureMemory({
-      id: "99999999-cooled-pitfall",
-      type: "pitfall",
-      authority: "auto",
-      enforcement: "advise",
-      knowledge_kind: "correction",
-      summary: "Rebase onto origin/main before opening the merge request",
-      details: "The branch protection rejects merge commits.",
-      signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git rebase" },
-      lifecycle_triggers: ["before_tool"],
-    });
     const own = createHarnessFixture({ memories: [cooledPitfall, adviseWorkflow] });
     const FIVE_HOURS_LATER = new Date(Date.parse(FIXTURE_NOW) + 5 * 60 * 60 * 1000).toISOString(); // 2026-11-08T17:00:00.000Z
     const nowRuntime = recordingRuntime(own).runtime;
@@ -324,6 +328,61 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
     } finally {
       own.cleanup();
     }
+  });
+
+  test("a soft_deny blocks each agent once per turn (rc.5 §4.3)", async () => {
+    await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "run the tests", prompt_id: "p-1" }));
+    expect((await run(bashStdin(fixture, "npm test", { agent_id: "a1" }))).decision).toBe("deny");
+    const retry = await run(bashStdin(fixture, "npm test", { agent_id: "a1" }));
+    expect(retry.decision).toBe("none");
+    expect(retry.detail.suppressed).toEqual(expect.arrayContaining([expect.objectContaining({ id: seedPitfall.id, kind: "already_fired" })]));
+    expect((await run(bashStdin(fixture, "npm test", { agent_id: "a2" }))).decision).toBe("deny");
+    expect((await run(bashStdin(fixture, "npm test"))).decision).toBe("deny");
+    const fired = fixture.readLedger().filter((line): line is FiredLine => line.kind === "fired");
+    expect(fired.map((line) => line.agent_id)).toEqual(["a1", "a2", undefined]);
+  });
+
+  test("the advise cooldown is per agent", async () => {
+    // The repeat sits in a second turn, as in the cooldown test above, so that it meets the cooldown and not the once-per-turn rule.
+    const own = createHarnessFixture({ memories: [cooledPitfall, adviseWorkflow] });
+    const runtime = recordingRuntime(own).runtime;
+    const runOwn = async (stdin: ClaudeCodeHookStdin): Promise<HookResult> => { const input = normalize(stdin); return runHook(input.event, input, runtime); };
+    const rebase = (agentId?: string) => bashStdin(own, "git rebase origin/main", agentId === undefined ? {} : { agent_id: agentId });
+    try {
+      await runOwn(claudeStdin(own, "UserPromptSubmit", { prompt: "rebase the branch", prompt_id: "p-a1" }));
+      const first = await runOwn(rebase("a1"));
+      expect([first.enforcement, first.activated]).toEqual(["advise", [cooledPitfall.id]]);
+      await runOwn(claudeStdin(own, "Stop", { last_assistant_message: "Rebased.", stop_hook_active: false, prompt_id: "p-a1" }));
+
+      await runOwn(claudeStdin(own, "UserPromptSubmit", { prompt: "rebase again", prompt_id: "p-a2" }));
+      const repeat = await runOwn(rebase("a1"));
+      expect(repeat.activated).toEqual([]);
+      expect(repeat.detail.suppressed).toEqual(expect.arrayContaining([expect.objectContaining({ id: cooledPitfall.id, kind: "recently_fired" })]));
+      expect((await runOwn(rebase("a2"))).activated).toEqual([cooledPitfall.id]); // another agent: its own window
+      expect((await runOwn(rebase())).activated).toEqual([cooledPitfall.id]); // the main thread: its own window
+      const fired = own.readLedger().filter((line): line is FiredLine => line.kind === "fired");
+      expect(fired.map((line) => line.agent_id)).toEqual(["a1", "a2", undefined]);
+    } finally {
+      own.cleanup();
+    }
+  });
+
+  test("a background agent's trailing failure does not flag the next prompt as a correction", async () => {
+    await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "run the build", prompt_id: "p-20" }));
+    await run(claudeStdin(fixture, "PostToolUse", { tool_name: "Bash", tool_input: { command: "npm run lint" }, tool_use_id: "t-main", tool_response: "ok" }));
+    await run(claudeStdin(fixture, "PostToolUseFailure", { agent_id: "bg", tool_name: "Bash", tool_input: { command: "npm run build" }, tool_use_id: "t-bg", error: "Exit code 1" }));
+    await run(claudeStdin(fixture, "Stop", { last_assistant_message: "Lint passes.", prompt_id: "p-20" }));
+    const next = await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "now update the docs", prompt_id: "p-21" }));
+    expect(next.detail.correction).toBe(0);
+  });
+
+  test("an agent's success does not resolve the main thread's failure", async () => {
+    await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "run the build", prompt_id: "p-30" }));
+    await run(claudeStdin(fixture, "PostToolUseFailure", { tool_name: "Bash", tool_input: { command: "npm run build" }, tool_use_id: "t1", error: "Exit code 1" }));
+    await run(claudeStdin(fixture, "PostToolUse", { agent_id: "a1", tool_name: "Bash", tool_input: { command: "npm run build" }, tool_use_id: "t2", tool_response: "ok" }));
+    await run(claudeStdin(fixture, "PostToolUse", { tool_name: "Bash", tool_input: { command: "npm run build" }, tool_use_id: "t3", tool_response: "ok" }));
+    const ok = fixture.readLedger().filter((line): line is ToolOkLine => line.kind === "tool_ok");
+    expect(ok.map((line) => line.resolution_of)).toEqual([null, "bash|exit_1|pm build"]);
   });
 
   test("bypassPermissions downgrades confirm to soft_deny with delivery before_downgraded", async () => {
@@ -806,6 +865,138 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
     const noOpenTurn = await run(claudeStdin(fixture, "Stop", { last_assistant_message: "hi" }));
     expect(noOpenTurn.status).toBe("skipped:no_open_turn");
   });
+  test("an Edit in a sibling worktree is recorded with the main checkout's digest, ref and failure signature", async () => {
+    mkdirSync(join(fixture.root, ".git"), { recursive: true });
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      const runtime = createRuntime(fixture.paths, fixture.config, { clock: () => FIXTURE_NOW, spawnWorker: null, workspace: resolveWorkspace(wt) });
+      const runIn = async (stdin: ClaudeCodeHookStdin): Promise<HookResult> => {
+        const input = normalize(stdin);
+        return runHook(input.event, input, runtime);
+      };
+      const edit = { tool_name: "Edit", tool_input: { file_path: join(wt, "src", "db", "store.ts"), old_string: "a", new_string: "b" }, cwd: wt };
+      await runIn(claudeStdin(fixture, "PostToolUse", { ...edit, tool_use_id: "t1", tool_response: "ok" }));
+      await runIn(claudeStdin(fixture, "PostToolUseFailure", { ...edit, tool_use_id: "t2", error: "ENOENT: no such file" }));
+      const [ok, fail] = fixture.readLedger().filter((line) => line.kind === "tool_ok" || line.kind === "tool_fail");
+      expect(ok).toMatchObject({ kind: "tool_ok", input_digest: "src/db/store.ts", scope_refs: ["src/db/store.ts"] });
+      expect(fail).toMatchObject({ kind: "tool_fail", scope_refs: ["src/db/store.ts"] });
+      expect((fail as { failure_sig: string }).failure_sig.endsWith("|src/db/store.ts")).toBe(true);
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  test("a fork keeps today's refs", async () => {
+    const origin = `${fixture.root}-origin`; // a main checkout that has no store
+    writeLinkedWorktree(origin, fixture.root, "fork"); // fixture.root becomes a linked worktree of it
+    try {
+      const workspace = resolveWorkspace(fixture.root);
+      expect(workspace).toMatchObject({ origin: "fork", store: fixture.root });
+      const runtime = createRuntime(fixture.paths, fixture.config, { clock: () => FIXTURE_NOW, spawnWorker: null, workspace });
+      const input = normalize(
+        claudeStdin(fixture, "PostToolUse", {
+          tool_name: "Edit",
+          tool_input: { file_path: join(fixture.root, "src", "a.ts"), old_string: "a", new_string: "b" },
+          tool_use_id: "t1",
+          tool_response: "ok",
+        })
+      );
+      await runHook(input.event, input, runtime);
+      expect(fixture.readLedger().find((line) => line.kind === "tool_ok")).toMatchObject({ input_digest: "src/a.ts", scope_refs: ["src/a.ts"] });
+      expect(readdirSync(fixture.paths.stateDir).filter((name) => name.startsWith("worktrees-"))).toEqual([]); // a fork builds no worktree list
+    } finally {
+      rmSync(origin, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("hook idle sweep (rc.5 §4.2)", () => {
+  const OTHER = "other-session";
+  const TWO_HOURS_AGO = new Date(Date.parse(FIXTURE_NOW) - 2 * 60 * 60 * 1000);
+  let fixture: HarnessFixture;
+  let recording: RecordingRuntime;
+
+  async function run(stdin: ClaudeCodeHookStdin): Promise<HookResult> {
+    const input = normalize(stdin);
+    return runHook(input.event, input, recording.runtime);
+  }
+
+  beforeEach(() => {
+    fixture = createHarnessFixture({ memories: ALL_MEMORIES });
+    recording = recordingRuntime(fixture);
+  });
+
+  afterEach(() => {
+    fixture.cleanup();
+  });
+
+  async function openIdleTurn(): Promise<void> {
+    await run(claudeStdin(fixture, "UserPromptSubmit", { session_id: OTHER, prompt: "run the tests", prompt_id: "p-idle" }));
+    await run(claudeStdin(fixture, "PostToolUse", { session_id: OTHER, tool_name: "Bash", tool_input: { command: "npm run lint" }, tool_use_id: "t-idle", tool_response: "ok" }));
+    utimesSync(fixture.ledgerPath(OTHER), TWO_HOURS_AGO, TWO_HOURS_AGO);
+  }
+
+  test("SessionStart closes another session's turn that has been idle for over an hour", async () => {
+    await openIdleTurn();
+    const result = await run(claudeStdin(fixture, "SessionStart", { source: "startup" }));
+    expect(result.detail.idle_closed).toBe(1);
+    expect(fixture.queueFiles()).toHaveLength(1);
+    expect(fixture.readLedger(OTHER).at(-1)).toMatchObject({ kind: "marker", marker: "idle_close" });
+  });
+
+  test.each([
+    ["its state was rewritten", (file: string) => writeSessionState(file, { ...readSessionState(file)!, updated_at: "2026-11-08T11:59:59.000Z" })],
+    ["its ledger grew", () => appendLedgerLine(fixture.ledgerPath(OTHER), promptLine("back again", { turn_key: "p-idle" }))],
+  ])("a session that resumes during the sweep keeps its turn (%s)", async (_name, resume) => {
+    await openIdleTurn();
+    let after: SessionState | null = null;
+    const runtime = createRuntime(fixture.paths, fixture.config, {
+      clock: () => FIXTURE_NOW,
+      spawnWorker: null,
+      beforeIdleClose: (file) => {
+        resume(file);
+        after = readSessionState(file);
+      },
+    });
+    const input = normalize(claudeStdin(fixture, "SessionStart", { source: "startup" }));
+    const result = await runHook(input.event, input, runtime);
+    expect(result.detail.idle_closed).toBe(0);
+    expect(fixture.queueFiles()).toEqual([]);
+    expect(fixture.readState(OTHER)).toEqual(after);
+    expect(fixture.readLedger(OTHER).some((line) => line.kind === "marker" && line.marker === "idle_close")).toBe(false);
+  });
+
+  test("sessionMoved: untouched is false; a rewritten or missing state file, a missing ledger or another ledger size is true", async () => {
+    await openIdleTurn();
+    const state = fixture.readState(OTHER)!; // any valid SessionState
+    const dir = mkdtempSync(join(tmpdir(), "hm-moved-"));
+    try {
+      const file = join(dir, "s.json");
+      const ledger = join(dir, "s.jsonl");
+      writeSessionState(file, state);
+      writeFileSync(ledger, "x\n");
+      const size = statSync(ledger).size;
+      expect(sessionMoved(file, ledger, state, size)).toBe(false);
+      expect(sessionMoved(file, ledger, state, size + 1)).toBe(true);
+      expect(sessionMoved(file, join(dir, "missing.jsonl"), state, size)).toBe(true);
+      // Each field the check compares, changed alone (M7.1): any one of them means another call moved the session.
+      for (const changed of [
+        { updated_at: "2026-11-08T11:59:59.000Z" },
+        { turn_key: `${state.turn_key ?? ""}-other` },
+        { turn_start_offset: state.turn_start_offset + 1 },
+        { segment: state.segment + 1 },
+      ]) {
+        writeSessionState(file, { ...state, ...changed });
+        expect(sessionMoved(file, ledger, state, size), JSON.stringify(changed)).toBe(true);
+      }
+      writeSessionState(file, state);
+      expect(sessionMoved(file, ledger, state, size)).toBe(false);
+      rmSync(file);
+      expect(sessionMoved(file, ledger, state, size)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("hook main (process wrapper)", () => {
@@ -837,6 +1028,125 @@ describe("hook main (process wrapper)", () => {
     };
   }
 
+  test("a session in a sibling worktree uses the repository's store", async () => {
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      const { printed, overrides } = io(writeStdin({ root: wt }, ".env", "SECRET=1", { cwd: wt }));
+      const outcome = await main(["pre-tool"], { ...overrides, cwd: () => wt });
+      expect(printed).toHaveLength(1);
+      expect(outcome.result).not.toBeNull();
+      expect(readFileSync(fixture.paths.hooksLog, "utf8").trim().split("\n")).toHaveLength(1);
+      expect(existsSync(join(wt, ".harness-memory"))).toBe(false);
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  test("a path rule fires on the same file in a worktree", async () => {
+    // the `.env` confirm rule the first main() test relies on
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      const { overrides } = io(writeStdin({ root: wt }, ".env", "SECRET=1", { cwd: wt }));
+      const outcome = await main(["pre-tool"], { ...overrides, cwd: () => wt });
+      expect(outcome.stdout?.hookSpecificOutput?.permissionDecision).toBe("ask");
+      expect(fixture.readLedger().find((line) => line.kind === "fired")).toMatchObject({ target_digest: ".env" });
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  test("log lines and the prompt line name the worktree; the main checkout stays ws=- and has no ws on the prompt line", async () => {
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt x`);
+    try {
+      await main(["prompt"], { ...io(claudeStdin({ root: wt }, "UserPromptSubmit", { cwd: wt, prompt: "run the tests", prompt_id: "p1" })).overrides, cwd: () => wt });
+      await main(["prompt"], io(claudeStdin(fixture, "UserPromptSubmit", { session_id: "other-session", prompt: "run the tests", prompt_id: "p2" })).overrides);
+      const log = readFileSync(fixture.paths.hooksLog, "utf8").trim().split("\n");
+      expect(log[0]).toMatch(new RegExp(` dur=\\d+ms ws=${basename(fixture.root)}-wt_x ok$`));
+      expect(log[1]).toMatch(/ dur=\d+ms ws=- ok$/);
+      const worktreePrompt = fixture.readLedger().find((line) => line.kind === "prompt");
+      const mainPrompt = fixture.readLedger("other-session").find((line) => line.kind === "prompt");
+      expect(worktreePrompt).toMatchObject({ ws: `${basename(fixture.root)}-wt_x` });
+      expect(mainPrompt).toBeDefined();
+      expect(mainPrompt).not.toHaveProperty("ws");
+    } finally {
+      rmSync(`${fixture.root}-wt x`, { recursive: true, force: true });
+    }
+  });
+
+  test("bad stdin from a worktree is logged with its ws", async () => {
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      await main(["pre-tool"], { ...io("not json").overrides, cwd: () => wt });
+      expect(readFileSync(fixture.paths.hooksLog, "utf8")).toMatch(new RegExp(` ws=${basename(fixture.root)}-wt bad_stdin`));
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  test("a session in a nested worktree uses the repository's store", async () => {
+    const wt = writeLinkedWorktree(fixture.root, join(fixture.root, ".claude", "worktrees", "n"));
+    const outcome = await main(["session-start"], { ...io(claudeStdin({ root: wt }, "SessionStart", { cwd: wt, source: "startup" })).overrides, cwd: () => wt });
+    expect(outcome.result).not.toBeNull();
+    expect(readdirSync(fixture.paths.ledgerDir).length).toBeGreaterThan(0);
+  });
+
+  test("a store at the worktree root is ignored while the repository has one", async () => {
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      mkdirSync(join(wt, ".harness-memory"), { recursive: true });
+      await main(["session-start"], { ...io(claudeStdin({ root: wt }, "SessionStart", { cwd: wt, source: "startup" })).overrides, cwd: () => wt });
+      expect(readdirSync(join(wt, ".harness-memory"))).toEqual([]);
+      expect(readFileSync(fixture.paths.hooksLog, "utf8")).toContain(" session-start ");
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  test("the process cwd is the fallback when stdin cwd has no store", async () => {
+    const outcome = await main(["pre-tool"], io(bashStdin(fixture, "npm test", { cwd: `${fixture.root}-elsewhere` })).overrides);
+    expect(outcome.result).not.toBeNull();
+  });
+
+  // Review Focus 2
+  test("a stdin cwd that no longer exists resolves through its ancestors, then falls back, and never throws", async () => {
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    // The process cwd has no store, so only the ancestor walk from the removed directory can find one (M2.1).
+    const storeless = `${fixture.root}-storeless`;
+    mkdirSync(storeless, { recursive: true });
+    try {
+      const deep = await main(["pre-tool"], { ...io(bashStdin(fixture, "npm test", { cwd: join(wt, "removed", "deeper") })).overrides, cwd: () => storeless });
+      expect(deep.result).not.toBeNull();
+      expect(readFileSync(fixture.paths.hooksLog, "utf8").trimEnd().split("\n").at(-1)).toContain(` ws=${basename(wt)} `);
+      const gone = io(bashStdin(fixture, "npm test", { cwd: join(`${fixture.root}-gone`, "x") }));
+      const outcome = await main(["pre-tool"], gone.overrides);
+      expect(gone.printed).toHaveLength(1);
+      expect(outcome.result).not.toBeNull();
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+      rmSync(storeless, { recursive: true, force: true });
+    }
+  });
+
+  test("the user-level directory is not a project store, however it is spelled", async () => {
+    const home = join(fixture.root, "home");
+    mkdirSync(join(home, ".harness-memory"), { recursive: true });
+    mkdirSync(join(home, "proj"));
+    const saved = process.env.HARNESS_MEMORY_HOME;
+    const spelled = join(home, ".harness-memory");
+    process.env.HARNESS_MEMORY_HOME = process.platform === "win32" ? spelled.toUpperCase() : spelled;
+    try {
+      const { printed, overrides } = io(bashStdin(fixture, "npm test", { cwd: join(home, "proj") }));
+      const outcome = await main(["pre-tool"], overrides);
+      expect(printed).toHaveLength(1);
+      expect(outcome.result).not.toBeNull();
+      expect(readdirSync(join(home, ".harness-memory"))).toEqual([]);
+      expect(readFileSync(fixture.paths.hooksLog, "utf8").trim().split("\n")).toHaveLength(1);
+    } finally {
+      if (saved === undefined) delete process.env.HARNESS_MEMORY_HOME;
+      else process.env.HARNESS_MEMORY_HOME = saved;
+    }
+  });
+
   test("prints exactly one JSON object for PreToolUse and logs one line", async () => {
     const { printed, overrides } = io(writeStdin(fixture, ".env", "SECRET=1"));
     const outcome = await main(["pre-tool"], overrides);
@@ -845,7 +1155,7 @@ describe("hook main (process wrapper)", () => {
     expect(outcome.stdout?.hookSpecificOutput?.permissionDecision).toBe("ask");
     const log = readFileSync(fixture.paths.hooksLog, "utf8").trim().split("\n");
     expect(log).toHaveLength(1);
-    expect(log[0]).toMatch(/^2026-11-08T12:00:00\.000Z pre-tool tool=write gen=7 activated=1 suppressed=\d+ decision=ask delivery=before enforcement=confirm dur=\d+ms ok$/);
+    expect(log[0]).toMatch(/^2026-11-08T12:00:00\.000Z pre-tool tool=write gen=7 activated=1 suppressed=\d+ decision=ask delivery=before enforcement=confirm dur=\d+ms ws=- ok$/);
   });
 
   test("bad stdin prints {} and logs bad_stdin; the disable flag prints nothing before reading", async () => {

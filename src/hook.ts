@@ -12,7 +12,8 @@ import { appendHookLog, describeError, readStdin, writeStdout } from "./adapters
 import { isHookEvent, normalizeClaudeCode, parseClaudeCodeStdin, renderClaudeCode, SILENT_EVENTS } from "./adapters/hosts/claude-code";
 import { loadConfig } from "./core/config";
 import type { HookRunSummary, HookStdout } from "./core/hook-types";
-import { findInstalledRoot, resolvePaths, userHarnessDir, type HarnessPaths } from "./core/paths";
+import { isUserLevelDir, resolvePaths, type HarnessPaths } from "./core/paths";
+import { resolveWorkspace, workspaceLabel, type Workspace } from "./core/workspace";
 import type { HookEvent } from "./core/vocabulary";
 
 export interface HookMainIo {
@@ -43,11 +44,6 @@ const defaultIo: HookMainIo = {
     appendHookLog(paths, summary, { debug: options.debug, detail, maxBytes: options.max_bytes, rotations: options.rotations, now: options.now }),
 };
 
-/** `~/.harness-memory` holds the model cache and the worker cwd, never a project install (spec §3.2). */
-function isUserLevelRoot(root: string): boolean {
-  return resolvePaths(root).dir === userHarnessDir();
-}
-
 /** Runs one hook invocation end to end. Resolves (never rejects) with what was printed. */
 export async function main(argv: readonly string[], overrides: Partial<HookMainIo> = {}): Promise<HookMainOutcome> {
   const io: HookMainIo = { ...defaultIo, ...overrides };
@@ -64,17 +60,19 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
   if (io.env.HARNESS_MEMORY_DISABLE === "1") return { stdout: null, result: null };
 
   let paths: HarnessPaths | null = null;
+  let ws: string | null = null;
   let logConfig = { debug: io.env.HARNESS_MEMORY_DEBUG === "1", max_bytes: 5 * 1024 * 1024, rotations: 3 };
-  const installedRoot = (cwd: string): string | null => {
-    const root = findInstalledRoot(cwd);
-    return root === null || isUserLevelRoot(root) ? null : root;
+  /** The workspace whose store serves `cwd`; the user-level directory is never a project store (spec §3.2). */
+  const locate = (cwd: string): Workspace | null => {
+    const resolved = resolveWorkspace(cwd);
+    return resolved.store === null || isUserLevelDir(resolvePaths(resolved.store).dir) ? null : resolved;
   };
   const logFailure = (event: HookEvent, status: HookRunSummary["status"], detail: unknown): void => {
     if (paths === null) return;
     try {
       io.appendLog(
         paths,
-        { event, status, duration_ms: Date.now() - started, gen: null, activated: 0, suppressed: 0, decision: "none", delivery: "none" },
+        { event, status, duration_ms: Date.now() - started, gen: null, activated: 0, suppressed: 0, decision: "none", delivery: "none", ws },
         detail,
         { ...logConfig, now: io.clock() }
       );
@@ -87,8 +85,11 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
     const raw = await io.readStdin();
     const stdin = parseClaudeCodeStdin(raw);
     if (stdin === null) {
-      const root = installedRoot(io.cwd());
-      if (root !== null) paths = resolvePaths(root);
+      const located = locate(io.cwd());
+      if (located !== null) {
+        paths = resolvePaths(located.store!);
+        ws = workspaceLabel(located);
+      }
       logFailure(argvEvent ?? "pre-tool", "bad_stdin", { bytes: raw.length });
       return { stdout: emit({}), result: null };
     }
@@ -96,19 +97,20 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
     const input = normalizeClaudeCode(stdin, argvEvent);
     if (input === null) return { stdout: emit({}), result: null };
 
-    const root = installedRoot(input.cwd) ?? installedRoot(io.cwd());
-    if (root === null) return { stdout: emit({}), result: null };
-    paths = resolvePaths(root);
+    const located = locate(input.cwd) ?? locate(io.cwd());
+    if (located === null) return { stdout: emit({}), result: null };
+    paths = resolvePaths(located.store!);
+    ws = workspaceLabel(located);
     const config = loadConfig(paths.config);
     logConfig = { debug: logConfig.debug || config.log.debug, max_bytes: config.log.max_bytes, rotations: config.log.rotations };
 
-    const runtime = createRuntime(paths, config, { clock: io.clock, spawnWorker: io.spawnWorker, dense: io.dense });
+    const runtime = createRuntime(paths, config, { clock: io.clock, spawnWorker: io.spawnWorker, dense: io.dense, workspace: located });
     const result = await runHook(input.event, input, runtime);
     const output = renderClaudeCode(result);
     const printed = SILENT_EVENTS.has(input.event) ? null : (output ?? {});
     io.writeStdout(printed);
     try {
-      io.appendLog(paths, summarizeHookResult(result, Date.now() - started), result.detail, { ...logConfig, now: io.clock() });
+      io.appendLog(paths, { ...summarizeHookResult(result, Date.now() - started), ws }, result.detail, { ...logConfig, now: io.clock() });
     } catch {
       // never let logging fail the hook
     }

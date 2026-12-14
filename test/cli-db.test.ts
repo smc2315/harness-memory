@@ -16,6 +16,7 @@ import { COMMANDS, implementedCommands } from "../src/cli/registry";
 import { TARGET_USER_VERSION } from "../src/core/paths";
 import { loadSqlJs } from "../src/db/sqlite";
 import { createCliProject, runHm, type CliProject } from "./helpers/cli-run";
+import { seedProject } from "./helpers/cli-seed";
 import { LEGACY_FIXTURES } from "./helpers/create-test-db";
 
 let project: CliProject;
@@ -60,11 +61,13 @@ describe("hm db:migrate", () => {
     expect(second.stdout).toContain("nothing to migrate");
   });
 
-  test("creates a fresh database when none exists", async () => {
-    const result = await runHm(project, ["db:migrate", "--json"]);
-    expect(result.code).toBe(0);
-    expect(result.json<MigrateReport>().from).toBe(0);
-    expect(await userVersionOf(project.paths.db)).toBe(TARGET_USER_VERSION);
+  test.each(["db:migrate", "snapshot:rebuild"])("%s refuses a missing database and creates nothing", async (command) => {
+    const result = await runHm(project, [command]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("no database at");
+    expect(result.stderr).toContain("hm install --host claude");
+    expect(result.stderr).not.toContain("db:migrate`) first");
+    expect(existsSync(project.paths.dir)).toBe(false);
   });
 });
 
@@ -111,7 +114,7 @@ describe("hm db:rollback", () => {
 
 describe("hm snapshot:rebuild", () => {
   test("writes the snapshot files and reports counts", async () => {
-    expect((await runHm(project, ["db:migrate"])).code).toBe(0);
+    await seedProject(project, () => undefined);
     for (const name of readdirSync(project.paths.snapshotDir)) expect(name).toMatch(/\.v1\.(json|bin)$/);
     const result = await runHm(project, ["snapshot:rebuild", "--json"]);
     expect(result.code).toBe(0);
@@ -160,6 +163,7 @@ describe("hm dispatcher", () => {
   test("--db inside a .harness-memory directory selects that project; elsewhere it only moves the database file", async () => {
     const other = join(project.root, "elsewhere");
     mkdirSync(join(other, ".harness-memory"), { recursive: true });
+    copyFileSync(LEGACY_FIXTURES.v9, join(other, ".harness-memory", "memory.sqlite"));
     let stdout = "";
     const code = await runCli(["db:migrate", "--db", join(other, ".harness-memory", "memory.sqlite"), "--json"], {
       cwd: project.root,
@@ -169,10 +173,12 @@ describe("hm dispatcher", () => {
     });
     expect(code).toBe(0);
     expect(JSON.parse(stdout).db).toBe(join(other, ".harness-memory", "memory.sqlite"));
+    expect(JSON.parse(stdout).from).toBe(9);
     expect(existsSync(join(other, ".harness-memory", "snapshot", "active.v1.json"))).toBe(true);
     expect(existsSync(project.paths.db)).toBe(false);
 
     const loose = join(project.root, "loose.sqlite");
+    copyFileSync(LEGACY_FIXTURES.v9, loose);
     stdout = "";
     const looseCode = await runCli(["db:migrate", "--db", loose, "--json"], {
       cwd: project.root,
@@ -182,6 +188,7 @@ describe("hm dispatcher", () => {
     });
     expect(looseCode).toBe(0);
     expect(JSON.parse(stdout).db).toBe(loose);
+    expect(JSON.parse(stdout).from).toBe(9);
     expect(existsSync(loose)).toBe(true);
     expect(existsSync(project.paths.snapshotActive)).toBe(true);
   });

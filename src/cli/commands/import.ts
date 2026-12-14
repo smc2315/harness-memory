@@ -53,7 +53,7 @@ import { EpisodeRepository } from "../../db/repositories/episodes";
 import { ProvenanceRepository, recomputeDerived } from "../../db/repositories/provenance";
 import { ExtractionRunRepository } from "../../db/repositories/runs";
 import { TYPE_IMPORTANCE } from "../../dream/reconcile";
-import type { WorkerResult } from "../../dream/worker";
+import { WORKER_LOCK_WAIT_MS, type WorkerResult } from "../../dream/worker";
 import { DuplicateMemoryContentError, MemoryRepository, type CreateMemoryInput, type MemoryRecord } from "../../memory/repository";
 import { enforcementDefault } from "../../promotion/authority";
 import { transitionMemory } from "../../promotion/transitions";
@@ -98,6 +98,8 @@ export const importOptions: OptionSpecs = {
 export const IMPORT_DEFAULT_FILES = ["CLAUDE.md", "AGENTS.md"] as const;
 /** Episodes leased per worker loop (worker LEASE_BATCH). */
 const LEASE_BATCH = 3;
+/** Second worker.lock wait after a busy first try (D11: 5 s first try + 55 s retry = the spec's 60 s, §4.1). */
+export const IMPORT_LOCK_RETRY_MS = 55_000;
 /** `episodes.skip_reason` of a bullet imported verbatim (the extractor was unavailable); the worker never leases it. */
 export const IMPORT_VERBATIM_SKIP_REASON = "import_verbatim";
 /** Confidence of a verbatim row (the same a hand-added `hm memory:add` row gets). */
@@ -596,7 +598,7 @@ export function renderImportReport(report: ImportReport, options: { includeTable
     return lines;
   }
   if (report.worker !== null && report.worker.busy) {
-    lines.push("another worker holds worker.lock; the bullets are queued and will be imported as unconfirmed rows — run `hm review` afterwards");
+    lines.push("another worker holds worker.lock; nothing was imported. Run `hm import` again when it has finished.");
     return lines;
   }
   if (report.rows.length > 0 && options.includeTable !== false) lines.push(...renderImportTable(report.rows));
@@ -734,34 +736,52 @@ export async function runImport(ctx: CommandContext): Promise<number> {
     let worker: WorkerResult | null = null;
     let requeued = new Set<string>();
     if (descriptors.length > 0) {
-      // Verbatim rows of earlier runs: with a provider configured, give the extractor another go at their bullets.
-      if (resolved?.provider) {
-        const { value } = await writeDb(
-          ctx,
-          { purpose: "import:retype", kind: "import:retype", subject: sourcePath },
-          (db, write) => requeueVerbatimEpisodes(db, descriptors, write.now),
-          (ids) => ids.length === 0
-        );
-        requeued = new Set(value);
-      }
       const descriptorFile = join(ctx.paths.dir, `import-${String(process.pid)}-${Date.now().toString(36)}.json`);
-      writeFileSync(descriptorFile, JSON.stringify(descriptors), "utf8");
-      try {
-        worker = await runCliWorker(ctx, {
+      // 0.6.0-rc.5 §4.1: nothing is written before worker.lock is held, so a busy lock leaves nothing to undo.
+      // A failed preparation is rethrown after the worker returns, so it fails the command as it did when it ran here.
+      let prepareError: { error: unknown } | null = null;
+      const attempt = (waitMs: number): Promise<WorkerResult> =>
+        runCliWorker(ctx, {
           command: "import",
           args: [descriptorFile],
           provider: resolved?.provider ?? null,
           config: importRunConfig(ctx.config),
           maxLoops: Math.ceil(descriptors.length / LEASE_BATCH) + 2,
+          workerLockWaitMs: waitMs,
+          onLocked: async () => {
+            try {
+              // Verbatim rows of earlier runs: with a provider configured, give the extractor another go at their bullets.
+              if (resolved?.provider) {
+                const { value } = await writeDb(
+                  ctx,
+                  { purpose: "import:retype", kind: "import:retype", subject: sourcePath },
+                  (db, write) => requeueVerbatimEpisodes(db, descriptors, write.now),
+                  (ids) => ids.length === 0
+                );
+                requeued = new Set(value);
+              }
+              writeFileSync(descriptorFile, JSON.stringify(descriptors), "utf8");
+            } catch (error) {
+              prepareError = { error };
+              throw error;
+            }
+          },
         });
+      try {
+        worker = await attempt(ctx.seams.workerLockWaitMs ?? WORKER_LOCK_WAIT_MS);
+        if (worker.busy) {
+          ctx.out.note(`another worker holds worker.lock; waiting up to ${String(IMPORT_LOCK_RETRY_MS / 1000)} s for it to finish`);
+          worker = await attempt(ctx.seams.workerLockWaitMs ?? IMPORT_LOCK_RETRY_MS);
+        }
       } finally {
         rmSync(descriptorFile, { force: true });
       }
+      if (prepareError !== null) throw (prepareError as { error: unknown }).error;
       report.worker = { busy: worker.busy, processed: worker.processed.length, waiting: worker.waiting, errors: worker.errors };
       if (ctx.debug) for (const line of renderWorkerResult(worker, report.provider)) ctx.out.note(line);
       if (worker.busy) {
         ctx.out.result(report, renderImportReport);
-        return EXIT_CODES.ok;
+        return EXIT_CODES.lock_busy;
       }
 
       // Login-optional path: bullets the extractor could not type become verbatim rows; requeued verbatim rows

@@ -7,11 +7,12 @@
 
 [claude-mem](https://github.com/thedotmack/claude-mem)과 보완 관계다: claude-mem은 무슨 일이 있었는지 기억하고, harness-memory는 에이전트가 알려진 실수를 반복하려는 순간에 멈춰 세운다. 계정도, 텔레메트리도, 데몬도, 툴 호출당 LLM 호출도 없다 — 핫패스는 미리 계산된 JSON 파일 하나를 읽는다.
 
-> **0.6.0-rc.4 — Claude Code 전용.** Codex 훅은 0.6.1, OpenCode(V2 플러그인)는 0.6.2에 들어온다. v0.5는 OpenCode 플러그인이었다; 기존 `.harness-memory/` 위에 0.6을 설치하기 전에 [0.5에서 업그레이드](#05에서-업그레이드)를 먼저 읽을 것. 아직 npm에 없다: 프리릴리스 tarball로 설치한다, [설치](#설치) 참고.
+> **0.6.0-rc.5 — Claude Code 전용.** Codex 훅은 0.6.1, OpenCode(V2 플러그인)는 0.6.2에 들어온다. v0.5는 OpenCode 플러그인이었다; 기존 `.harness-memory/` 위에 0.6을 설치하기 전에 [0.5에서 업그레이드](#05에서-업그레이드)를 먼저 읽을 것. 아직 npm에 없다: 프리릴리스 tarball로 설치한다, [설치](#설치) 참고.
 
 - [한 턴으로 보는 동작](#한-턴으로-보는-동작)
 - [요구 사항](#요구-사항)
 - [설치](#설치)
+- [워크트리](#워크트리)
 - [메모리가 캡처되고 저장되는 방식](#메모리가-캡처되고-저장되는-방식)
 - [권한 모델](#권한-모델)
 - [무엇이 언제 주입되는가](#무엇이-언제-주입되는가)
@@ -62,13 +63,13 @@ claude:  Bash: pnpm test
 
 ### 릴리스 후보 설치
 
-0.6.0-rc.4는 아직 npm에 없다: `npm install -g harness-memory`는 여전히 **0.5.1, OpenCode 플러그인**을 설치하며 거기에는 `hm` 바이너리가 없다. 대신 GitHub 프리릴리스에 붙은 tarball을 설치한다:
+0.6.0-rc.5는 아직 npm에 없다: `npm install -g harness-memory`는 여전히 **0.5.1, OpenCode 플러그인**을 설치하며 거기에는 `hm` 바이너리가 없다. 대신 GitHub 프리릴리스에 붙은 tarball을 설치한다:
 
 ```bash
 node --version                      # ≥ 20; nvm이면 계속 쓸 버전으로 (nvm alias default <v>)
 npm uninstall -g harness-memory     # 남아 있는 0.5.1 제거; 설치된 것이 없으면 아무 일도 없다
-npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.4/harness-memory-0.6.0-rc.4.tgz
-hm --version                        # 0.6.0-rc.4
+npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.5/harness-memory-0.6.0-rc.5.tgz
+hm --version                        # 0.6.0-rc.5
 cd <your project>
 hm install --host claude            # Claude Code 세션 안의 셸이 아니라 일반 터미널에서
 hm status
@@ -84,7 +85,7 @@ hm status
 새 프로젝트에서 `hm install --host claude`의 출력(요약):
 
 ```text
-harness-memory 0.6.0-rc.4 installed for Claude Code
+harness-memory 0.6.0-rc.5 installed for Claude Code
   project     C:\src\my-app
   hooks       9 events → C:\src\my-app\.claude\settings.local.json (exec form)
   node        C:\Program Files\nodejs\node.exe  (claude 2.1.172)
@@ -169,6 +170,29 @@ hm uninstall           # 훅 항목, git exclude 줄, 매니페스트 제거; .h
 hm uninstall --purge   # memory.sqlite.bak-v<N> 백업을 제외한 .harness-memory/도 삭제
 ```
 
+## 워크트리
+
+저장소 하나에 store는 하나이고, 그 store는 메인 체크아웃에 있다(`/home/you/repo/.harness-memory/`). 그 저장소의 linked worktree에서 도는 Claude Code 세션은 — Claude Code가 자체 워크트리를 만드는 `.claude/worktrees/<name>` 아래든, `git worktree add`로 만든 `/home/you/repo-feature-x` 같은 형제 디렉터리든 — 워크트리의 `.git` 포인터 파일을 따라 메인 체크아웃을 찾고(훅은 git의 파일을 읽을 뿐 `git`을 실행하지 않는다) 그 store를 읽고 쓴다. 경로는 메인 체크아웃 기준 상대 경로로 기록된다: `/home/you/repo-feature-x/src/api.ts`와 `/home/you/repo/src/api.ts`는 둘 다 `src/api.ts`가 되므로, 한 체크아웃에서 배운 규칙이 모든 체크아웃에 적용되고 그 규칙의 증거도 한곳에 쌓인다.
+
+설치는 저장소마다 한 번, 어느 체크아웃에서 해도 된다: linked worktree에서 `hm install --host claude`를 실행하면 메인 체크아웃에 설치하고(store와 `.claude/settings.local.json`이 거기에 생긴다) 보고의 `worktree` 줄에 워크트리를 적는다. `hm install --root <worktree>`는 거부되고(종료 2) 대신 메인 체크아웃을 알려 준다. 훅 스크립트가 워크트리 안에 있는 설치(개발 빌드, 워크트리 안의 `node_modules`)도 거부된다: 그 경로가 모든 체크아웃용으로 등록되는데 워크트리와 함께 사라지기 때문이다; `--hook-script <path>`로 워크트리 밖의 스크립트를 지정한다; `hm doctor --fix`도 훅을 그런 스크립트로 다시 연결하지 않는다. linked worktree에서 실행한 `hm` 명령은 모두 저장소의 store에 작용하고, stderr에 `workspace feature-x (worktree of /home/you/repo)`라고 알리며(메인 체크아웃이 없는 배치에서는 `workspace feature-x (linked worktree without a main checkout)`), `--json` 출력에는 `workspace` 객체가 붙는다; `hm status` 줄은 `| workspace feature-x`로 끝난다. 메인 체크아웃이 있는 linked worktree에서 `hm uninstall`은 `--root`가 있어야 하고, 없으면 두 가지 선택지를 출력한다: `hm uninstall --root /home/you/repo`(저장소의 설치; 모든 체크아웃에 영향) 또는 `hm uninstall --root /home/you/repo-feature-x`(그 워크트리에만 있는 store).
+
+워크트리 세션에서 훅이 발화하는지는 Claude Code가 정한다(Claude Code 문서 기준이며 harness-memory가 바꿀 수 있는 부분이 아니다):
+
+| 세션이 도는 곳 | 프로젝트 범위 훅이 워크트리에서 발화하는가 |
+|---|---|
+| Linux / macOS CLI(Claude Code 2.1.211 이상) | 예 |
+| 데스크톱 앱 워크트리 세션 | 예, 메인 체크아웃에서 실행된다 |
+| Windows CLI | **아니요** |
+| 워크트리 격리를 쓰는 서브에이전트 | 예(설정의 훅은 서브에이전트 안에서도 돈다) |
+
+Windows에서 프로젝트 범위로 설치했으면 `hm doctor`가 `hooks.worktree_reach`를 보여 준다: 저장소에 linked worktree가 있거나 워크트리 안에서 실행하면 경고, 아니면 정보다. 빠져나갈 길은 두 가지다: 워크트리 세션을 데스크톱 앱에서 돌리거나, `hm install --host claude --user`로 훅을 사용자 수준에 등록한다(`~/.claude/settings.json`에 쓰므로 Claude Code가 여는 모든 프로젝트에서 훅이 돈다; 어느 워크트리에서든 저장소의 store를 찾는다).
+
+- **저장소에 store가 있으면 워크트리 안의 store는 무시된다.** 워크트리 루트의 `.harness-memory/`(0.6.0-rc.5 이전에 거기서 `hm install`을 돌려 생겼거나, 복사됐거나, 브랜치와 함께 체크아웃된 것)는 읽지도 병합하지도 않는다. `hm doctor`가 그런 워크트리를 나열하고(`store.worktree_local`), `hm install`은 그것을 `fork`로 보고하며 여전히 닿는 두 명령을 알려 준다: `hm memory:export --root <worktree>`와 `hm uninstall --purge --root <worktree>`. `--root <worktree>`를 주면 다른 명령(`hm memory:export`, `hm uninstall`, `hm doctor` 등)으로도 그 store를 다룰 수 있다; 앞에서 말했듯 `hm install`은 예외다. 저장소에 store가 없는 동안은 워크트리 자신의 store가 예전처럼 동작한다.
+- **0.6.0-rc.5 이전에 중첩 워크트리에서 배운 행**은 scope에 `.claude/worktrees/<name>/` 접두어가 붙어 있다; `hm doctor`가 그 행들을 나열하고(`scope.worktree_prefixed`) 행마다 `hm memory:demote <id>` 또는 `hm memory:reject <id>`를 제시한다. 규칙은 다음에 다시 적용될 때 정규 scope로 새로 학습된다.
+- **bare 저장소**(일반 bare, 또는 `.bare` 컨테이너 배치), `separate-git-dir`로 만든 저장소, 서브모듈의 워크트리에는 메인 체크아웃이 없다: 워크트리마다 자기 store를 예전처럼 쓰고, `hm doctor`(`store.workspace`)가 `no main checkout`이라고 알려 준다.
+- **다시 쓰지 않는 것:** 명령 텍스트 안의 경로(`cd /home/you/repo-feature-x && npm test`는 입력한 그대로 남는다), 프롬프트 속 절대 경로, Glob / Grep 패턴.
+- **`ws=`로 호출이 어느 체크아웃에서 왔는지 본다.** `logs/hooks.log`의 모든 줄은 status 바로 앞에 `ws=<name>`을 싣는다(워크트리 디렉터리의 base name, 공백과 `=`는 치환하고 최대 40자; linked worktree 밖이면 `ws=-`). ledger의 `prompt` 줄에는 `ws`가 실리고 `hm trace`가 그것을 보여 준다. 경로가 아니라 이름표라서, base name이 같은 두 워크트리는 같은 값을 쓴다.
+
 ## 메모리가 캡처되고 저장되는 방식
 
 ```text
@@ -183,7 +207,7 @@ hm uninstall --purge   # memory.sqlite.bak-v<N> 백업을 제외한 .harness-mem
 
 | 라인 | writer | 필드(상한) |
 |---|---|---|
-| `prompt` | `prompt` | `text`(4,000자), `correction`, `remember`, `grant` |
+| `prompt` | `prompt` | `text`(4,000자), `correction`, `remember`, `grant`, `ws`(선택: 워크트리 이름표, linked worktree에서만) |
 | `fired` | `pre-tool` | `memory_ids`, `rule_codes`, `tool`, `target_digest`(120), `delivery`, `decision`, `enforcement`, `signature_keys` |
 | `tool_ok` | `post-tool` | `tool`(정규형), `host_tool`, `shell_dialect`, `input_digest`(500), `scope_refs`, `program_token`, `output_head`(2,000) / `output_tail`(1,000), `resolution_of` |
 | `tool_fail` | `post-tool-failure` | `tool_ok` 필드 + `error`(1,500), `exit_code`, `is_interrupt`, `failure_class`(`exit_N`, `enoent`, `eacces`, `timeout`, `interrupt`, `other`), `failure_sig` |
@@ -368,9 +392,9 @@ hm install --host claude --with-embeddings   # 패키지 루트에서 npm instal
 
 ## CLI 레퍼런스
 
-바이너리 `harness-memory`, 별칭 `hm`. 모든 명령은 `--json`(기계가 읽을 수 있는 출력), `--db <path>`(데이터베이스 파일; `<x>/.harness-memory/memory.sqlite`면 프로젝트 `<x>`도 선택된다), `--root <dir>`(프로젝트 루트; 기본값: `.harness-memory/`를 가진 가장 가까운 조상, 없으면 `.git/`, 없으면 cwd)을 받는다. `hm <command> --help`는 명령의 옵션을, `hm --version`은 버전을 출력한다.
+바이너리 `harness-memory`, 별칭 `hm`. 모든 명령은 `--json`(기계가 읽을 수 있는 출력), `--db <path>`(데이터베이스 파일; `<x>/.harness-memory/memory.sqlite`면 프로젝트 `<x>`도 선택된다), `--root <dir>`(프로젝트 루트, 주어진 그대로 쓴다; 기본값: 현재 디렉터리가 속한 저장소의 store — linked worktree에서는 메인 체크아웃의 store, [워크트리](#워크트리) 참고 — 없으면 `.git/`을 가진 가장 가까운 조상, 없으면 cwd)을 받는다. linked worktree에서 실행하면 모든 명령이 stderr에 `workspace <name> (worktree of <main checkout>)`을 알리고(메인 체크아웃이 없는 배치에서는 `workspace <name> (linked worktree without a main checkout)`), `--json` 객체에는 `workspace` 필드가 붙는다. `hm <command> --help`는 명령의 옵션을, `hm --version`은 버전을 출력한다.
 
-종료 코드: `0` 정상 · `1` 오류 · `2` 사용법 오류, 알 수 없는 명령, 또는 이 빌드에 없는 명령 · `75` 데이터베이스 lock이 사용 중(다른 writer가 `locks/db.lock`을 보유; 재시도).
+종료 코드: `0` 정상 · `1` 오류 · `2` 사용법 오류, 알 수 없는 명령, 또는 이 빌드에 없는 명령 · `75` 데이터베이스 lock이 사용 중(다른 writer가 `locks/db.lock`을 보유; 재시도), 또는 `hm import`가 60 s 동안 `locks/worker.lock`을 얻지 못해 아무것도 import하지 않았다.
 
 > `hm eval:live`(라이브 3-팔 평가)만 `hm --help`에서 `(not in this build)`로 표시된다; 한 줄 설명을 출력하고 2로 종료한다.
 
@@ -378,14 +402,14 @@ hm install --host claude --with-embeddings   # 패키지 루트에서 npm instal
 | 명령 | 하는 일 |
 |---|---|
 | **설치** | |
-| `hm install --host claude [--user] [--with-embeddings] [--hook-form auto\|exec\|shell] [--hook-script <path>] [--skip-probe] [--skip-self-test]` | 훅 등록, 데이터베이스 마이그레이션(백업 먼저), 스냅샷 빌드, 추출 provider probe, 훅 self-test. `--user`는 `~/.claude/settings.json`에 쓴다; `--with-embeddings`는 `@xenova/transformers`를 설치하고 밀집 검색을 켠다. |
-| `hm uninstall [--purge] [--user]` | 매니페스트가 가리키는 훅 항목, `.git/info/exclude` 줄, 매니페스트를 제거한다; `--purge`는 `memory.sqlite.bak-v<N>`을 제외한 `.harness-memory/`도 삭제한다; `--user`는(매니페스트가 없을 때) `~/.claude/settings.json`도 정리한다. |
-| `hm doctor [--fix] [--host-debug <path>] [--self-test] [--hook-script <path>]` | 매니페스트 대 등록된 훅, node 경로, `hooks.log`의 이벤트별 마지막 호출과 p95, 데이터베이스(`quick_check`, `user_version`), 스냅샷 신선도, 도달 불가 메모리, 큐 깊이, 마지막 추출, probe, lock, 임베딩, Git Bash를 교차 확인한다. `--fix`는 옮겨진 node / 훅 경로를 다시 쓰고 스냅샷을 재빌드한다; `--self-test`는 `session-start` 훅을 한 번 실행한다; `--host-debug`는 Claude Code 디버그 로그의 `finished with status N` 줄을 센다. `install.version`은 설치된 버전(manifest / `meta.installed_version`)을 실행 중인 패키지와 비교해, 더 오래됐으면 경고하고 `hm install`이 바꿀 것을 나열한다. |
-| `hm db:migrate` | lock 아래에서 대기 중인 스키마 마이그레이션을 적용하고(`memory.sqlite`를 `.bak-v<N>`으로 먼저 복사) 스냅샷을 재빌드한다. |
+| `hm install --host claude [--user] [--with-embeddings] [--hook-form auto\|exec\|shell] [--hook-script <path>] [--skip-probe] [--skip-self-test]` | 훅 등록, 데이터베이스 마이그레이션(백업 먼저), 스냅샷 빌드, 추출 provider probe, 훅 self-test. `--user`는 `~/.claude/settings.json`에 쓴다; `--with-embeddings`는 `@xenova/transformers`를 설치하고 밀집 검색을 켠다. linked worktree에서 실행하면 메인 체크아웃에 저장소용으로 설치한다; linked worktree 안을 가리키는 `--root`는 거부되고(종료 2), 워크트리 안의 훅 스크립트도 `--hook-script`로 지정하지 않는 한 거부된다([워크트리](#워크트리)). |
+| `hm uninstall [--purge] [--user]` | 매니페스트가 가리키는 훅 항목, `.git/info/exclude` 줄, 매니페스트를 제거한다; `--purge`는 `memory.sqlite.bak-v<N>`을 제외한 `.harness-memory/`도 삭제한다; `--user`는(매니페스트가 없을 때) `~/.claude/settings.json`도 정리한다. 메인 체크아웃이 있는 linked worktree에서는 `--root`가 필요하고(없으면 종료 2) 두 가지 명령을 그대로 출력한다. |
+| `hm doctor [--fix] [--host-debug <path>] [--self-test] [--hook-script <path>]` | 매니페스트 대 등록된 훅, node 경로, `hooks.log`의 이벤트별 마지막 호출과 p95, 데이터베이스(`quick_check`, `user_version`), 스냅샷 신선도, 도달 불가 메모리, 큐 깊이, 마지막 추출, probe, lock, 임베딩, Git Bash를 교차 확인한다. `--fix`는 옮겨진 node / 훅 경로를 다시 쓰고 스냅샷을 재빌드한다; `--self-test`는 `session-start` 훅을 한 번 실행한다; `--host-debug`는 Claude Code 디버그 로그의 `finished with status N` 줄을 센다. `install.version`은 설치된 버전(manifest / `meta.installed_version`)을 실행 중인 패키지와 비교해, 더 오래됐으면 경고하고 `hm install`이 바꿀 것을 나열한다. `store.workspace`는 store, 현재 체크아웃, linked worktree 수를 알려 주고, `store.worktree_local`은 자기 `.harness-memory/`를 가진 워크트리를, `scope.worktree_prefixed`는 scope에 `.claude/worktrees/<name>/` 접두어가 붙은 행을 나열한다; `hooks.worktree_reach`(Windows, 프로젝트 범위 설치)는 워크트리의 CLI 세션이 훅을 읽지 않는다고 알린다. |
+| `hm db:migrate` | lock 아래에서 대기 중인 스키마 마이그레이션을 적용하고(`memory.sqlite`를 `.bak-v<N>`으로 먼저 복사) 스냅샷을 재빌드한다. 데이터베이스가 없으면 거부한다(종료 1): 데이터베이스를 만드는 것은 `hm install`뿐이다. |
 | `hm db:rollback [--to <version>] [--yes]` | y/N 확인 뒤(`--yes` / `-y`는 TTY가 없을 때) `memory.sqlite.bak-v<N>`(기본: 최신)을 복원한다; 교체된 파일은 `memory.sqlite.rollback-<ts>`로 남기고 `.prev`와 스냅샷을 제거한다. 다음 writer가 다시 앞으로 마이그레이션하므로 먼저 다운그레이드하거나 `hm uninstall` 할 것. |
-| `hm snapshot:rebuild` | 데이터베이스에서 `snapshot/active.v1.json`, `lexical.v1.json`, `recall.enabled`이면 `recall.v1.json`(그리고 `dense.v1.bin`)을 재빌드한다; 필요하면 먼저 마이그레이션한다. |
+| `hm snapshot:rebuild` | 데이터베이스에서 `snapshot/active.v1.json`, `lexical.v1.json`, `recall.enabled`이면 `recall.v1.json`(그리고 `dense.v1.bin`)을 재빌드한다; 필요하면 먼저 마이그레이션한다. 데이터베이스가 없으면 거부한다(종료 1). |
 | **상태** | |
-| `hm status` | 한 줄: `active N (auto M) \| candidates C \| proposals P (E expiring) \| queue Q (waiting: reason) \| last extraction <ago> <status> \| probe <result> \| snapshot fresh\|stale\|missing \| p95 <ms>`, provider가 주의를 요하면 `probe:` 힌트 한 줄 추가. 설치되지 않았으면 종료 1. 설치된 버전이 실행 중인 패키지보다 오래됐으면 ` \| upgrade: run hm install`을 덧붙인다; `--json`에는 `version: {running, manifest, installed}`가 실린다. |
+| `hm status` | 한 줄: `active N (auto M) \| candidates C \| proposals P (E expiring) \| queue Q (waiting: reason) \| last extraction <ago> <status> \| probe <result> \| snapshot fresh\|stale\|missing \| p95 <ms>`, provider가 주의를 요하면 `probe:` 힌트 한 줄 추가. 설치되지 않았으면 종료 1. 설치된 버전이 실행 중인 패키지보다 오래됐으면 ` \| upgrade: run hm install`을 덧붙인다; `--json`에는 `version: {running, manifest, installed}`가 실린다. linked worktree에서 실행하면 줄 끝에 ` \| workspace <name>`이 붙는다. |
 | **리뷰** | |
 | `hm review [--json] [--list] [--keys <a,r,s,p,q>] [--accept-all-kind <kind>]` | 위에 설명한 순서로 제안, 후보, 미확인 import를 대화형으로 리뷰한다(키 `a` / `r` / `s` / `t` / `p` / `q`). 비대화형 경로: `--list`는 묻지 않고 큐만 출력, `--keys`는 쉼표로 구분한 키 순서를 큐에 차례로 적용(스크립트·테스트용), `--accept-all-kind`와 `--json`은 비대화형 경로다. |
 | `hm proposals:list [--kind <kind>]` | 열린 제안을 나열한다. |
@@ -414,10 +438,10 @@ hm install --host claude --with-embeddings   # 패키지 루트에서 npm instal
 | `hm trace <session_key>` | 세션의 ledger 타임라인: 프롬프트, 발화한 메모리, 툴 호출, 실패와 해결. |
 | `hm recall <query> [--limit <n>] [--since <iso>]` | 과거 에피소드를 요약으로 검색한다 — `recall.enabled`일 때 `before_model`이 회상하는 바로 그것: 날짜, 세션(`<host>-<key>`, 그대로 `hm trace`에 쓸 수 있음), 종류(`extracted` = 추출기의 요약, `derived` = worker의 결정론적 요약), 요약을 관련도 높은 최신순으로 출력한다. 스냅샷이 신선하면 `snapshot/recall.v1.json`을, 아니면 데이터베이스를 읽는다(어느 쪽인지 말해 준다). `--since`는 `closed_at` 기준; 점수 임계는 적용하지 않는다. recall이 꺼져 있으면 그렇다고 알리고 exit 0. |
 | **Import** | |
-| `hm import [--from <file>] [--from auto-memory] [--auto-memory] [--include-project] [--memory-dir <dir>] [--yes] [--sync] [--dry-run] [--provider <name>]` | `CLAUDE.md` / `AGENTS.md` / `.cursorrules`의 불릿을 — 또는 `--from auto-memory`(`--auto-memory`)로 Claude Code 내장 auto memory(`~/.claude/projects/<slug>/memory/`)의 `type: feedback` 노트를(`--include-project`는 `type: project`도, `--memory-dir <dir>`는 유도되지 않는 디렉터리를 지정) — import 에피소드로 쪼개고, 추출기를 `action = create`로 돌리고, 확인 표를 보여 준 뒤 확인된 행을 `source_ref = import:<file>#L<n>`(`import:auto-memory:<file>#L<n>`)의 `human` / `import` 메모리로 삽입한다. 아직 타입을 붙일 수 없는 불릿(추출 CLI 없음)은 그대로 `advise` 행으로 저장했다가 나중에 타입을 붙인다. `--yes`는 확인을 건너뛴다(`import_unconfirmed = 1`, enforcement 상한 `advise`, `hm review`에 표시); `--sync`는 불릿이 사라진 행을 stale로 보낸다(auto-memory는 디렉터리 전체 기준); `--dry-run`은 미리 보기. 재실행은 라인 해시로 멱등이다. |
+| `hm import [--from <file>] [--from auto-memory] [--auto-memory] [--include-project] [--memory-dir <dir>] [--yes] [--sync] [--dry-run] [--provider <name>]` | `CLAUDE.md` / `AGENTS.md` / `.cursorrules`의 불릿을 — 또는 `--from auto-memory`(`--auto-memory`)로 Claude Code 내장 auto memory(`~/.claude/projects/<slug>/memory/`)의 `type: feedback` 노트를(`--include-project`는 `type: project`도, `--memory-dir <dir>`는 유도되지 않는 디렉터리를 지정) — import 에피소드로 쪼개고, 추출기를 `action = create`로 돌리고, 확인 표를 보여 준 뒤 확인된 행을 `source_ref = import:<file>#L<n>`(`import:auto-memory:<file>#L<n>`)의 `human` / `import` 메모리로 삽입한다. 아직 타입을 붙일 수 없는 불릿(추출 CLI 없음)은 그대로 `advise` 행으로 저장했다가 나중에 타입을 붙인다. `--yes`는 확인을 건너뛴다(`import_unconfirmed = 1`, enforcement 상한 `advise`, `hm review`에 표시); `--sync`는 불릿이 사라진 행을 stale로 보낸다(auto-memory는 디렉터리 전체 기준); `--dry-run`은 미리 보기. 재실행은 라인 해시로 멱등이다. 불릿 준비는 추출 worker의 `locks/worker.lock`을 잡은 뒤에야 시작한다: 다른 worker가 잡고 있으면 `hm import`는 기다리고(5 s, 이어서 stderr에 알린 뒤 최대 55 s 더), 그래도 비지 않으면 아무것도 쓰지 않고 75로 종료한다. linked worktree에서는 기본 파일을 저장소의 store 루트에서 읽는다. |
 | **평가** | |
 | `hm eval:latency [--local] [--runs <n>] [--threshold <ms>] [--memories <n>] [--large] [--hook-script <path>]` | 생성한 300 메모리 픽스처에 대해 `dist/hook.js pre-tool`을 50회 스폰해 min / p50 / p95 / max를 보고한다; p95가 예산(기본 90 ms, `--threshold`)을 넘으면 1로 종료. `--local`은 픽스처 대신 설치된 프로젝트를 측정, `--large`는 2,000 메모리 참고 측정을 추가, `--hook-script`는 다른 `dist/hook.js`를 지정. |
-| `hm eval:replay [--scenario <ids>] [--fixtures <dir>] [--keep] [--verbose]` | 기록된 ledger 픽스처 s01–s16을 실제 훅과 worker(replay provider)로 재생하고 시나리오 단언을 확인한다(저장소 체크아웃의 `test/fixtures/replay` 또는 `--fixtures` 필요); 실패한 검사가 있으면 1로 종료. `--keep`은 시나리오별 임시 프로젝트를 남긴다. |
+| `hm eval:replay [--scenario <ids>] [--fixtures <dir>] [--keep] [--verbose]` | 기록된 ledger 픽스처 s01–s18을 실제 훅과 worker(replay provider)로 재생하고 시나리오 단언을 확인한다(저장소 체크아웃의 `test/fixtures/replay` 또는 `--fixtures` 필요); 실패한 검사가 있으면 1로 종료. `--keep`은 시나리오별 임시 프로젝트를 남긴다. |
 | `hm eval:live` | 라이브 3-팔 평가(마크다운 전용 / 네이티브 auto-memory / harness-memory) — 이후 릴리스. |
 <!-- cli-reference:end -->
 
@@ -439,7 +463,7 @@ hm install --host claude --with-embeddings   # 패키지 루트에서 npm instal
 | `hm doctor`의 `install.version WARN`, `hm status`의 `\| upgrade: run hm install` | install-manifest / `meta.installed_version`이 실행 중인 패키지보다 오래됐다; WARN의 상세 줄이 `hm install --host claude`가 바꿀 것(`autonomy_level standard → full`, `extraction.auto_activate_types` 기본값, 대기 중인 마이그레이션, 훅 경로)을 나열한다. Claude Code를 닫고 실행한다. `… the recorded hooks and schema are ahead of this build`는 다운그레이드된 패키지다: 새 쪽을 다시 설치하거나 `hm install`을 다시 실행한다. |
 | `snapshot stale`이 1분 넘게 지속 | 훅이 스냅샷보다 새로운 데이터베이스를 보고 reindex를 요청했지만(`snapshot/.reindex-requested`, 60 s에 한 번) `node dist/worker.js <root> reindex`가 돌지 않았다 — `logs/worker.log`를 보거나 `hm snapshot:rebuild`를 실행한다. |
 | `queue`가 늘고 `hm doctor`에 `dead` 에피소드 | 세 번 실패(1 h / 6 h 백오프)하면 에피소드는 `dead`가 된다; `hm queue show <id>`에 `last_error`가 있고 `hm queue retry <id>`가 다시 큐에 넣는다. |
-| 종료 코드 `75` | 다른 writer(worker 또는 CLI)가 `locks/db.lock`을 보유하고 있다. 재시도; 오래된 lock(heartbeat > 120 s 또는 죽은 pid)은 자동으로 인수되며 `hm doctor`(`locks.db`)가 보고한다. |
+| 종료 코드 `75` | 다른 writer(worker 또는 CLI)가 `locks/db.lock`을 보유하고 있다. 재시도; 오래된 lock(heartbeat > 120 s 또는 죽은 pid)은 자동으로 인수되며 `hm doctor`(`locks.db`)가 보고한다. `hm import`의 `75`는 `locks/worker.lock`이 60 s 동안 비지 않았다는 뜻일 수도 있다: 아무것도 import되지 않았으니 다시 실행한다. |
 | `database … is newer than this build` | 더 새로운 harness-memory가 데이터베이스를 마이그레이션했다; 패키지를 업그레이드한다. 훅과 읽기 전용 명령은 계속 동작한다. |
 | 메모리가 너무 자주 / 엉뚱하게 발화 | `hm memory:why --tool bash --target "<command>"`가 모든 억제를 설명한다(`recently_fired` = advise 쿨다운); `hm memory:list --signature-unsupported`는 행 자신의 인용 줄 어디에도 맞지 않는 저장된 시그니처를 나열하고(저장된 발췌에 대한 V13의 검사; 보고만), `hm memory:edit <id> --signature <spec>`가 하나를 좁히며(active 행만; 행은 `human`이 된다), `hm memory:enforce <id> advise`가 행을 낮추고, `hm memory:demote <id>`가 은퇴시킨다; 세 번 override된 auto 행은 스스로 강등된다. `before_model`은 `hm memory:why --prompt "<text>"`가 lexical 게이트(`low_coverage`)를 보여 준다. |
 | `confirm` 정책이 묻지 않는다 | `permission_mode`가 `bypassPermissions` / `dontAsk`면 물어볼 사람이 없으므로 `confirm`은 `soft_deny`가 된다(`fired` 라인의 `delivery = before_downgraded`). |
@@ -452,10 +476,11 @@ hm install --host claude --with-embeddings   # 패키지 루트에서 npm instal
 **`logs/hooks.log`**에는 훅 호출당 한 줄이 남는다:
 
 ```text
-2026-11-08T12:00:01.234Z pre-tool tool=bash gen=42 activated=1 suppressed=17 decision=deny delivery=before enforcement=soft_deny dur=48ms ok
+2026-11-08T12:00:01.234Z pre-tool tool=bash gen=42 activated=1 suppressed=17 decision=deny delivery=before enforcement=soft_deny dur=48ms ws=- ok
+2026-11-08T12:04:10.502Z session-start tool=- gen=42 activated=0 suppressed=0 decision=none delivery=none enforcement=- dur=14ms ws=feature-x ok
 ```
 
-`status`는 `ok`, `bad_stdin`, `snapshot_missing`, `disabled`, `not_installed`, `skipped:<reason>`, `error:<code>` 중 하나이고 `gen`은 스냅샷의 `db_generation`이다. `HARNESS_MEMORY_DEBUG=1`(또는 `log.debug: true`)은 호출마다 훅의 상세를 담은 JSON 줄을 추가한다: `prompt`에는 `activated`(id, 소스 `lexical` / `dense` / `both` / `baseline`, 점수, lexical 원점수·정규화 점수, 일치한 질의 어간)와 게이트 아래 상위 세 건의 `near_misses`(id, 억제 종류 — `retrieval_miss` 또는 `low_coverage` —, 정규화 점수, 일치 어간)가 모든 억제와 그 종류 옆에 실리고, `pre-tool`에는 억제 항목과 그 종류(`signature_mismatch`, `already_fired`, `recently_fired`, …)가 실린다. 요약 줄 자체는 id가 아니라 개수를 담는다. 훅은 호스트를 절대 실패시키지 않는다: 어떤 예외든 로그 한 줄, stdout `{}`, 종료 0이 된다. `logs/worker.log`에는 worker의 lease / 추출 / 종료 줄이 있다(`lease … waiting=<reason>`이 큐를 막는 원인을 말한다). harness-memory를 배제해 봐야 할 때는 Claude Code 환경에 `HARNESS_MEMORY_DISABLE=1`을 두면 모든 훅이 즉시 종료한다.
+`status`는 `ok`, `bad_stdin`, `snapshot_missing`, `disabled`, `not_installed`, `skipped:<reason>`, `error:<code>` 중 하나이고 `gen`은 스냅샷의 `db_generation`이다; `ws`는 호출이 온 linked worktree의 이름표이고(워크트리 밖이면 `-`, [워크트리](#워크트리) 참고) 언제나 status 바로 앞에 온다. `HARNESS_MEMORY_DEBUG=1`(또는 `log.debug: true`)은 호출마다 훅의 상세를 담은 JSON 줄을 추가한다: `prompt`에는 `activated`(id, 소스 `lexical` / `dense` / `both` / `baseline`, 점수, lexical 원점수·정규화 점수, 일치한 질의 어간)와 게이트 아래 상위 세 건의 `near_misses`(id, 억제 종류 — `retrieval_miss` 또는 `low_coverage` —, 정규화 점수, 일치 어간)가 모든 억제와 그 종류 옆에 실리고, `pre-tool`에는 억제 항목과 그 종류(`signature_mismatch`, `already_fired`, `recently_fired`, …)가 실린다. 요약 줄 자체는 id가 아니라 개수를 담는다. 훅은 호스트를 절대 실패시키지 않는다: 어떤 예외든 로그 한 줄, stdout `{}`, 종료 0이 된다. `logs/worker.log`에는 worker의 lease / 추출 / 종료 줄이 있다(`lease … waiting=<reason>`이 큐를 막는 원인을 말한다). harness-memory를 배제해 봐야 할 때는 Claude Code 환경에 `HARNESS_MEMORY_DISABLE=1`을 두면 모든 훅이 즉시 종료한다.
 
 ## 프라이버시와 보안
 

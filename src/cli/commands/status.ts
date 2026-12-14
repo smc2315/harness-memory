@@ -6,9 +6,11 @@
  * layer: summarized episodes the prompt hook can recall) appears once there is at least one.
  * `| upgrade: run hm install` is appended when the recorded install (`meta.installed_version`, else the manifest's
  * version) is older than this build; `--json` adds `version: { running, manifest, installed }` (0.6.0-rc.4 §6.1).
+ * Run from a linked worktree the line ends with `| workspace <label>` (0.6.0-rc.5 §3).
  */
 
 import { EXIT_CODES } from "../../core/errors";
+import { workspaceLabel } from "../../core/workspace";
 import type { CommandContext } from "../context";
 import type { OptionSpecs } from "../lib/args";
 import { countQueueFiles, readDbFacts, readSnapshotFacts, readWorkerLogFacts, probeGuidance, type SnapshotState } from "../lib/diagnostics";
@@ -81,7 +83,14 @@ export async function collectStatus(ctx: CommandContext): Promise<StatusReport> 
   const manifest = readManifest(ctx.paths.manifest);
 
   let problem: string | null = null;
-  if (!db.exists) problem = `not installed: no database at ${ctx.paths.db} — run \`hm install --host claude\``;
+  if (!db.exists) {
+    // rc.5 §3: in a linked worktree (root not named literally) the hint says which checkout `hm install` belongs to.
+    const main = ctx.workspace.worktree !== null && !ctx.literalRoot ? ctx.workspace.main : null;
+    problem =
+      main === null
+        ? `not installed: no database at ${ctx.paths.db} — run \`hm install --host claude\``
+        : `not installed: no database at ${ctx.paths.db} (the main checkout of this worktree is ${main}) — run \`hm install --host claude\``;
+  }
   else if (db.error !== null) problem = `database unreadable: ${db.error} — run \`hm doctor\``;
   else if (db.newerThanCode) problem = `database v${String(db.userVersion)} is newer than this build — upgrade harness-memory`;
 
@@ -125,6 +134,8 @@ export async function collectStatus(ctx: CommandContext): Promise<StatusReport> 
     problem,
   };
   report.line = buildStatusLine(report);
+  const label = workspaceLabel(ctx.workspace);
+  if (problem === null && label !== null) report.line += ` | workspace ${label}`;
   return report;
 }
 

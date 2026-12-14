@@ -43,7 +43,7 @@ export interface TraceReport {
 export function describeLedgerLine(line: LedgerLine): string {
   switch (line.kind) {
     case "prompt":
-      return `prompt${line.correction === 1 ? " [correction]" : ""}${line.remember === 1 ? " [remember]" : ""}: ${clip(line.text, 110)}`;
+      return `prompt${line.correction === 1 ? " [correction]" : ""}${line.remember === 1 ? " [remember]" : ""}${line.ws !== undefined ? ` [ws ${line.ws}]` : ""}: ${clip(line.text, 110)}`;
     case "fired":
       return `fired ${line.tool} ${line.decision}/${line.enforcement ?? "-"} ${line.delivery} memories [${line.memory_ids.map(shortId).join(", ")}]${line.rule_codes.length > 0 ? ` rules [${line.rule_codes.join(", ")}]` : ""} ${clip(line.target_digest, 60)}`;
     case "tool_ok":

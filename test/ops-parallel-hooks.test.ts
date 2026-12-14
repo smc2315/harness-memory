@@ -7,7 +7,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -16,7 +16,7 @@ import { runCli } from "../src/cli/main";
 import { describeFailure } from "../src/cli/lib/store";
 import { DEFAULT_CONFIG, type HarnessConfig } from "../src/core/config";
 import { LockBusyError } from "../src/core/errors";
-import { ledgerFile, resolvePaths, sessionKey, stateDirectories, type HarnessPaths } from "../src/core/paths";
+import { ledgerFile, resolvePaths, sessionKey, stateDirectories, worktreeCacheFile, type HarnessPaths } from "../src/core/paths";
 import { acquireDirLock } from "../src/db/locks";
 import { getDbGeneration } from "../src/db/meta";
 import { parseLedger } from "../src/dream/ledger";
@@ -26,6 +26,7 @@ import { MemoryRepository } from "../src/memory/repository";
 import { derivedRulesConsistent } from "../src/policy/derive";
 import { transitionMemory } from "../src/promotion/transitions";
 import { autoMemory, humanMemory } from "./helpers/memory-fixtures";
+import { writeLinkedWorktree } from "./helpers/worktree-fixture";
 
 const DIST = resolve(__dirname, "..", "dist");
 const built = existsSync(join(DIST, "hook.js")) && existsSync(join(DIST, "hook-bundle.js"));
@@ -94,6 +95,19 @@ function postToolStdin(index: number): string {
     tool_use_id: `par-${String(index)}`,
     tool_response: `ok ${String(index)}`,
   });
+}
+
+/** A post-tool Edit of `src/f<index>.ts` from the linked worktree `wt` (stdin cwd = wt). */
+function worktreeEditStdin(index: number, wt: string): string {
+  return JSON.stringify({ ...(JSON.parse(postToolStdin(index)) as Record<string, unknown>), cwd: wt, tool_name: "Edit", tool_input: { file_path: join(wt, "src", `f${String(index)}.ts`), old_string: "a", new_string: "b" } });
+}
+
+/** Review Focus 4: after twenty concurrent rebuilds every Edit is in the ledger, the cache parses, no temp file is left. */
+function expectWorktreeRebuildClean(): void {
+  const lines = parseLedger(readFileSync(ledgerFile(paths, "claude-code", sessionKey("claude-code", "parallel")))).lines.filter((line) => line.kind === "tool_ok");
+  expect(lines.map((line) => (line.kind === "tool_ok" ? line.input_digest : "")).sort()).toEqual(Array.from({ length: HOOKS }, (_unused, index) => `src/f${String(index)}.ts`).sort());
+  expect(JSON.parse(readFileSync(worktreeCacheFile(paths.stateDir, join(root, ".git")), "utf8"))).toMatchObject({ v: 1 });
+  expect(readdirSync(paths.stateDir).filter((name) => name.includes(".tmp-"))).toEqual([]);
 }
 
 function runHookProcess(script: string, event: string, stdin: string): Promise<{ code: number | null; stdout: string; stderr: string; ms: number }> {
@@ -178,6 +192,19 @@ describe.skipIf(!built)("20 parallel hook processes + promote loop (dist/hook.js
     },
     120_000
   );
+
+  test(
+    "twenty hooks from a worktree rebuild the worktree cache at once: no lost line, a valid cache, no leftovers",
+    async () => {
+      mkdirSync(join(root, ".git"), { recursive: true });
+      const wt = writeLinkedWorktree(root, join(base, "wt"));
+      expect(existsSync(worktreeCacheFile(paths.stateDir, join(root, ".git")))).toBe(false);
+      const runs = await Promise.all(Array.from({ length: HOOKS }, (_unused, index) => runHookProcess(hookCopy, "post-tool", worktreeEditStdin(index, wt))));
+      expect(runs.map((run) => run.code), runs.map((run) => `${String(run.code)}:${run.stderr.slice(0, 200)}`).join("\n")).toEqual(Array(HOOKS).fill(0));
+      expectWorktreeRebuildClean();
+    },
+    120_000
+  );
 });
 
 describe("20 concurrent in-process hook runs + promote loop", () => {
@@ -201,6 +228,24 @@ describe("20 concurrent in-process hook runs + promote loop", () => {
       expect(ledger.badLines).toBe(0);
       expect([...ledger.ids].sort()).toEqual(Array.from({ length: HOOKS }, (_unused, index) => `par-${String(index)}`).sort());
       expect(promoted).toHaveLength(4);
+    },
+    60_000
+  );
+
+  test(
+    "twenty hooks from a worktree rebuild the worktree cache at once: no lost line, a valid cache, no leftovers",
+    async () => {
+      mkdirSync(join(root, ".git"), { recursive: true });
+      const wt = writeLinkedWorktree(root, join(base, "wt"));
+      expect(existsSync(worktreeCacheFile(paths.stateDir, join(root, ".git")))).toBe(false);
+      const outcomes = await Promise.all(
+        Array.from({ length: HOOKS }, (_unused, index) => {
+          const stdin = worktreeEditStdin(index, wt);
+          return main(["post-tool"], { readStdin: async () => stdin, writeStdout: () => undefined, env: {}, cwd: () => wt, clock, spawnWorker: null, dense: null });
+        })
+      );
+      expect(outcomes.map((outcome) => outcome.result?.status)).toEqual(Array(HOOKS).fill("ok"));
+      expectWorktreeRebuildClean();
     },
     60_000
   );

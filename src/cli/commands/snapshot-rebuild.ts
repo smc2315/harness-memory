@@ -10,6 +10,8 @@ import { EXIT_CODES } from "../../core/errors";
 import type { SnapshotCounts } from "../../core/snapshot-types";
 import type { CommandContext } from "../context";
 import type { OptionSpecs } from "../lib/args";
+import { guard } from "../lib/cli-error";
+import { requireDatabase } from "../lib/db-access";
 import { readSnapshotFacts } from "../lib/diagnostics";
 import { formatBytes } from "../lib/output";
 import { CLI_LOCK_WAIT_MS, createCliStore } from "../lib/store";
@@ -45,6 +47,13 @@ export function renderSnapshotRebuildReport(report: SnapshotRebuildReport): stri
 }
 
 export async function runSnapshotRebuild(ctx: CommandContext): Promise<number> {
+  return guard(ctx, async () => {
+    requireDatabase(ctx);
+    return rebuild(ctx);
+  });
+}
+
+async function rebuild(ctx: CommandContext): Promise<number> {
   const store = createCliStore({ paths: ctx.paths, config: ctx.config, clock: ctx.clock, stderr: ctx.stderr });
   const result = await store.rebuildSnapshot(CLI_LOCK_WAIT_MS);
   const facts = readSnapshotFacts(ctx.paths, ctx.nowMs());

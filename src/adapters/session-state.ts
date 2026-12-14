@@ -41,6 +41,24 @@ export function readSessionState(file: string): SessionState | null {
   }
 }
 
+/**
+ * True when the session changed since `seen` was read: the state is missing or unreadable, its
+ * updated_at / turn_key / turn_start_offset / segment differ, the ledger size is not `ledgerSize`,
+ * or the ledger cannot be stat-ed. Used right before the idle sweep writes (rc.5 §4.2).
+ */
+export function sessionMoved(stateFile: string, ledger: string, seen: SessionState, ledgerSize: number): boolean {
+  const now = readSessionState(stateFile);
+  if (now === null) return true;
+  if (now.updated_at !== seen.updated_at || now.turn_key !== seen.turn_key || now.turn_start_offset !== seen.turn_start_offset || now.segment !== seen.segment) {
+    return true;
+  }
+  try {
+    return statSync(ledger).size !== ledgerSize;
+  } catch {
+    return true;
+  }
+}
+
 /** tmp + rename so a parallel reader never sees a torn file. */
 export function writeJsonAtomic(file: string, value: unknown): void {
   mkdirSync(dirname(file), { recursive: true });

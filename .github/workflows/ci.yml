@@ -15,9 +15,11 @@
 # while the @v4 releases of checkout, setup-node and cache still declare the older node20 runtime. (Verified by
 # reading each tag's action.yml; the first run, 2026-11-08 on redesign/v0.6, confirmed it.)
 #
-# Latency is informational here. `npm run test:latency` (test/eval-latency.test.ts) and `hm eval:latency`
-# (src/cli/commands/eval-latency.ts) spawn `node dist/hook.js pre-tool` fifty times and judge the p95 against
-# the spec's 90 ms budget. That budget is a developer-machine gate: hosted runners are shared 2-4 vCPU VMs
+# Latency is informational here. `npm run test:latency` (test/eval-latency.test.ts and
+# test/worktree-latency.test.ts) and `hm eval:latency` (src/cli/commands/eval-latency.ts) spawn
+# `node dist/hook.js pre-tool` fifty times and judge the p95 against the spec's 90 ms budget; the worktree file
+# adds the in-process stale-cache median and the spawned main-checkout vs linked-worktree median difference.
+# That budget is a developer-machine gate: hosted runners are shared 2-4 vCPU VMs
 # whose process start-up time swings by tens of milliseconds from run to run, so a hard gate would fail builds
 # for reasons unrelated to the code. Both steps therefore run with continue-on-error and append their output
 # to the job summary (GITHUB_STEP_SUMMARY), where the numbers can be read per OS and Node version; a failed
@@ -96,7 +98,7 @@ jobs:
           HM_PROMPT_LATENCY_BUDGET_MS: "160"
         run: npm test -- --testTimeout=20000
 
-      # --verbose prints every check (350 at HEAD), not only the failed ones, so a red scenario can be read from
+      # --verbose prints every check (434 at HEAD), not only the failed ones, so a red scenario can be read from
       # the step log without re-running it locally with --keep.
       - name: hm eval:replay
         run: node dist/bin/harness-memory.js eval:replay --verbose
@@ -111,6 +113,10 @@ jobs:
         env:
           MATRIX_LABEL: ${{ matrix.os }}, node ${{ matrix.node }}
           NO_COLOR: "1"
+          # Relaxes the worktree stale-cache median (default 45 ms, run alone) by the x4 factor the other CI budgets use.
+          HM_WORKTREE_LATENCY_BUDGET_MS: "180"
+          # Same factor for the spawned main-checkout vs linked-worktree median difference (default 15 ms).
+          HM_WORKTREE_SPAWN_DELTA_BUDGET_MS: "60"
         run: |
           log="$RUNNER_TEMP/test-latency.log"
           set +e

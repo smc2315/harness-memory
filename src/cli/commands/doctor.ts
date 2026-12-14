@@ -11,11 +11,13 @@
  * file, writes a missing `.harness-memory/.gitignore` and rebuilds the snapshot (migrating first when needed).
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 import { EXIT_CODES } from "../../core/errors";
-import { HARNESS_DIR_NAME, TARGET_USER_VERSION, unixSocketPathTooLong } from "../../core/paths";
+import { HARNESS_DIR_NAME, pathKey, TARGET_USER_VERSION, unixSocketPathTooLong } from "../../core/paths";
 import { MEMORY_TYPES } from "../../core/vocabulary";
+import { listLinkedWorktrees, repositoryOf, resolveWorkspace, type Workspace, type WorktreeRoot } from "../../core/workspace";
 import type { CommandContext } from "../context";
 import { flagBoolean, flagString, type OptionSpecs } from "../lib/args";
 import {
@@ -39,7 +41,7 @@ import { runHookSelfTest, type SelfTestResult } from "../lib/selftest";
 import { findGitBash, HOOK_REGISTRATIONS, listHarnessHooks, mergeHarnessHooks, readSettingsFile, writeSettingsFile, type HarnessHookEntry, type HookCommandSpec } from "../lib/settings";
 import { CLI_LOCK_WAIT_MS, createCliStore } from "../lib/store";
 import { versionDrift } from "../lib/version";
-import { compareRegistration, pendingInstallChanges, readConfigRecord } from "./install";
+import { compareRegistration, hookScriptInWorktree, pendingInstallChanges, readConfigRecord } from "./install";
 
 export const doctorOptions: OptionSpecs = {
   fix: { type: "boolean", description: "Rewrite the node/hook-script path in the settings file and rebuild the snapshot" },
@@ -109,6 +111,41 @@ function excludeFileHasLine(file: string): boolean {
   }
 }
 
+interface WorkspaceFacts {
+  /** The checkout doctor describes: the cwd's resolution, or the literal `--root`'s. */
+  resolved: Workspace;
+  commonDir: string | null;
+  /** Linked worktrees of that common directory, listed directly (never through the hooks' cache: D8). */
+  linked: WorktreeRoot[];
+  /** Linked roots other than the store root that hold a `.harness-memory/` directory of their own (never opened), native separators. */
+  local: string[];
+  /** True when every `local` store is shadowed: sessions in those worktrees resolve to the repository's store. */
+  localShadowed: boolean;
+  /** The store sessions in the root's worktree actually use, when the root is a linked worktree and that store is another one. */
+  shadowedBy: string | null;
+}
+
+function readWorkspaceFacts(ctx: CommandContext): WorkspaceFacts {
+  const resolved = ctx.literalRoot ? resolveWorkspace(ctx.paths.root) : ctx.workspace;
+  const commonDir = resolved.commonDir ?? repositoryOf(resolved)?.commonDir ?? null;
+  const linked = commonDir === null ? [] : listLinkedWorktrees(commonDir);
+  const storeKey = pathKey(ctx.paths.root);
+  const local = linked
+    .filter((entry) => pathKey(entry.root) !== storeKey)
+    .filter((entry) => {
+      try {
+        return statSync(join(entry.root, HARNESS_DIR_NAME), { throwIfNoEntry: false })?.isDirectory() ?? false;
+      } catch {
+        return false;
+      }
+    })
+    .map((entry) => resolve(entry.root));
+  const localShadowed = local.length > 0 && local.every((root) => resolveWorkspace(root).origin === "repository");
+  const atRoot = ctx.literalRoot ? resolved : resolveWorkspace(ctx.paths.root);
+  const shadowedBy = atRoot.worktree !== null && atRoot.store !== null && pathKey(atRoot.store) !== storeKey ? atRoot.store : null;
+  return { resolved, commonDir, linked, local, localShadowed, shadowedBy };
+}
+
 interface Facts {
   manifest: InstallManifest | null;
   settings: SettingsFacts;
@@ -119,6 +156,7 @@ interface Facts {
   locks: LockFacts;
   queueFiles: number;
   stateIgnore: StateIgnoreFacts;
+  workspace: WorkspaceFacts;
 }
 
 async function collectFacts(ctx: CommandContext): Promise<Facts> {
@@ -135,6 +173,7 @@ async function collectFacts(ctx: CommandContext): Promise<Facts> {
     locks: readLockFacts(ctx.paths, ctx.clock, nowMs),
     queueFiles: countQueueFiles(ctx.paths),
     stateIgnore: readStateIgnoreFacts(ctx),
+    workspace: readWorkspaceFacts(ctx),
   };
 }
 
@@ -225,6 +264,28 @@ export function buildChecks(ctx: CommandContext, facts: Facts, hostDebug: string
     }
   }
 
+  // workspace (rc.5 §3): the store and the checkout doctor looked at, and the repository's linked worktrees
+  const { resolved, linked, local, localShadowed, shadowedBy } = facts.workspace;
+  const checkout = resolved.worktree ?? repositoryOf(resolved)?.main ?? "not a git checkout";
+  checks.push({
+    id: "store.workspace",
+    status: shadowedBy === null ? "info" : "warn",
+    summary: `store ${ctx.paths.root}; checkout ${checkout}; ${pluralize(linked.length, "linked worktree")}${resolved.worktree !== null && resolved.main === null ? "; no main checkout" : ""}${shadowedBy === null ? "" : `; sessions in ${checkout} use the store ${shadowedBy}, not this one`}`,
+  });
+  if (local.length > 0) {
+    const fate = localShadowed
+      ? "ignored while the repository has a store, deleted with the worktree"
+      : local.length === 1
+        ? "used only by sessions in that worktree, deleted with the worktree"
+        : "each used only by sessions in its worktree, deleted with the worktree";
+    checks.push({
+      id: "store.worktree_local",
+      status: "warn",
+      summary: `${pluralize(local.length, "linked worktree holds its", "linked worktrees hold their")} own ${HARNESS_DIR_NAME}/: ${fate}`,
+      detail: local,
+    });
+  }
+
   // config (design §4.2): an effective empty allow-list switches automatic activation off entirely — say so. A name the
   // loader dropped (pickEnumList: unknown names are dropped, only unknown names fall back to the default) changes the
   // list in effect silently otherwise, so the raw file list is compared with MEMORY_TYPES and the difference is named.
@@ -278,6 +339,15 @@ export function buildChecks(ctx: CommandContext, facts: Facts, hostDebug: string
         : `reindex requested ${formatRelative(new Date(nowMs - snapshot.reindexRequestedAgeMs).toISOString(), nowMs)}`,
     });
   }
+  // Claude Code CLI sessions in a worktree do not load project-scope hooks on Windows (rc.5 §5); a warning only
+  // once the repository has a linked worktree or this is one (D14), so a Windows machine without any stays clean.
+  if (ctx.platform === "win32" && manifest?.scope === "project") {
+    checks.push({
+      id: "hooks.worktree_reach",
+      status: linked.length > 0 || resolved.worktree !== null ? "warn" : "info",
+      summary: "Claude Code CLI sessions in a worktree do not load project-scope hooks on Windows; use the desktop app, or run `hm install --host claude --user`",
+    });
+  }
 
   // database
   if (!db.exists) {
@@ -292,6 +362,14 @@ export function buildChecks(ctx: CommandContext, facts: Facts, hostDebug: string
     checks.push({ id: "db.file", status: "warn", summary: `database at v${String(db.userVersion)} (target v${TARGET_USER_VERSION}); run \`hm db:migrate\` or \`hm doctor --fix\`` });
   } else {
     checks.push({ id: "db.file", status: "ok", summary: `memory.sqlite v${String(db.userVersion)}, db_generation ${String(db.generation)}, quick_check ok${db.installedVersion === null ? "" : `, installed_version ${db.installedVersion}`}` });
+  }
+  if (db.worktreePrefixed.length > 0) {
+    checks.push({
+      id: "scope.worktree_prefixed",
+      status: "warn",
+      summary: `${pluralize(db.worktreePrefixed.length, "memory row carries", "memory rows carry")} a .claude/worktrees/<name>/ prefix from before 0.6.0-rc.5`,
+      detail: db.worktreePrefixed.map((row) => `hm memory:${row.status === "active" ? "demote" : "reject"} ${row.id}`).sort(),
+    });
   }
 
   // snapshot
@@ -419,9 +497,14 @@ async function applyFixes(ctx: CommandContext, facts: Facts): Promise<string[]> 
     const diff = compareRegistration(manifest, facts.settings.entries);
     const nodeGone = !existsSync(manifest.node);
     const scriptGone = !existsSync(manifest.hook_script);
-    const hookScript = flagString(ctx.args, "hook-script") ?? ctx.seams.hookScript ?? (scriptGone ? resolveHookScript() : manifest.hook_script);
+    const hookScriptFlag = flagString(ctx.args, "hook-script");
+    const hookScript = hookScriptFlag ?? ctx.seams.hookScript ?? (scriptGone ? resolveHookScript() : manifest.hook_script);
+    // D17, as in `hm install`: a default script (the seam counts as one) inside a linked worktree is never registered.
+    const inWorktree = hookScriptFlag === null && hookScript !== manifest.hook_script ? hookScriptInWorktree(ctx.workspace, hookScript) : null;
     if (nodeGone || scriptGone || diff.missing.length > 0 || diff.mismatched.length > 0 || diff.duplicates.length > 0) {
-      if (!existsSync(hookScript)) {
+      if (inWorktree !== null) {
+        fixes.push(`not re-pointing the hooks: ${inWorktree.message} (${inWorktree.hint})`);
+      } else if (!existsSync(hookScript)) {
         fixes.push(`cannot re-point the hooks: no hook script at ${hookScript} (run npm run build or pass --hook-script)`);
       } else {
         const spec: HookCommandSpec = { execPath: ctx.execPath, hookScript, form: manifest.hook_form, shell: manifest.shell };

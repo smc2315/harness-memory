@@ -4,7 +4,7 @@
  * worker.log lines.
  */
 
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -21,9 +21,10 @@ import { loadConfig } from "../src/core/config";
 import { LOCK_OWNER_FILE } from "../src/db/locks";
 import { ExtractionRunRepository } from "../src/db/repositories/runs";
 import { MemoryRepository } from "../src/memory/repository";
-import { createCliProject, runHm, type CliProject, type RunHmOptions } from "./helpers/cli-run";
+import { createCliProject, runHm, runHmAt, type CliProject, type RunHmOptions } from "./helpers/cli-run";
 import { LEGACY_FIXTURES } from "./helpers/create-test-db";
 import { humanMemory, insertEpisode } from "./helpers/memory-fixtures";
+import { writeLinkedWorktree } from "./helpers/worktree-fixture";
 
 const NOW = "2026-11-08T12:00:00.000Z";
 const NOW_MS = Date.parse(NOW);
@@ -278,6 +279,28 @@ describe("hm doctor", () => {
     expect((JSON.parse(readFileSync(project.paths.manifest, "utf8")) as InstallManifest).node).toBe(stableExecPath());
   });
 
+  test("--fix does not re-point the hooks to a default script inside a linked worktree; --hook-script does (m3, D17)", async () => {
+    await install();
+    const wt = writeLinkedWorktree(project.root, join(dirname(project.root), "wt-a"));
+    const inside = join(wt, "node_modules", "harness-memory", "dist", "hook.js");
+    mkdirSync(dirname(inside), { recursive: true });
+    for (const name of ["hook.js", "hook-bundle.js", "worker.js"]) copyFileSync(join(dirname(project.hookScript), name), join(dirname(inside), name));
+    rmSync(project.hookScript); // the manifest's script is gone: --fix wants to re-point
+    const settingsBefore = readFileSync(join(project.root, ".claude", "settings.local.json"), "utf8");
+
+    const refused = (await runHmAt(project, wt, ["doctor", "--fix", "--json"], { seams: { hookScript: inside } })).json<DoctorReport>();
+    const fix = refused.fixes.find((entry) => entry.startsWith("not re-pointing the hooks"));
+    expect(fix).toContain(`the hook script ${inside} is inside the worktree ${wt}`);
+    expect(fix).toContain("--hook-script <path>");
+    expect(refused.fixes.some((entry) => entry.startsWith("rewrote"))).toBe(false);
+    expect(readFileSync(join(project.root, ".claude", "settings.local.json"), "utf8")).toBe(settingsBefore);
+    expect((JSON.parse(readFileSync(project.paths.manifest, "utf8")) as InstallManifest).hook_script).toBe(project.hookScript);
+
+    const flagged = (await runHmAt(project, wt, ["doctor", "--fix", "--json", "--hook-script", inside], { seams: { hookScript: inside } })).json<DoctorReport>();
+    expect(flagged.fixes.some((entry) => entry.startsWith("rewrote"))).toBe(true);
+    expect((JSON.parse(readFileSync(project.paths.manifest, "utf8")) as InstallManifest).hook_script).toBe(inside);
+  });
+
   test("reports a pending migration, unreachable memories after a rebuild, and scans a host debug log", async () => {
     await install();
     copyFileSync(LEGACY_FIXTURES.v9, project.paths.db);
@@ -459,5 +482,106 @@ describe("hm doctor", () => {
     // A correct explicit list, and a non-array value (the loader's default applies, nothing was dropped): no check.
     withList(["pitfall", "policy"]);
     expect((await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>().checks.some((check) => check.id === "config.auto_activate_types")).toBe(false);
+  });
+
+  test("store.workspace reports the store, the checkout and the linked worktrees", async () => {
+    await install();
+    writeLinkedWorktree(project.root, join(dirname(project.root), "wt-a"));
+    writeLinkedWorktree(project.root, join(project.root, ".claude", "worktrees", "wt-b"));
+    const report = (await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>();
+    const check = checkOf(report, "store.workspace");
+    expect(check.status).toBe("info");
+    expect(check.summary).toContain(project.root);
+    expect(check.summary).toContain("2 linked worktrees");
+    expect(report.checks.some((c) => c.id === "store.worktree_local")).toBe(false);
+  });
+
+  test("store.worktree_local lists worktrees that hold their own store, never the store root (in any spelling)", async () => {
+    await install();
+    // wt-a is listed by git through a directory link, so the list spells it differently from --root.
+    const link = join(dirname(project.root), "link");
+    symlinkSync(dirname(project.root), link, process.platform === "win32" ? "junction" : "dir");
+    writeLinkedWorktree(project.root, join(link, "wt-a"));
+    const wtA = join(dirname(project.root), "wt-a");
+    const wtB = writeLinkedWorktree(project.root, join(dirname(project.root), "wt-b"));
+    mkdirSync(join(wtA, ".harness-memory"));
+    mkdirSync(join(wtB, ".harness-memory"));
+    const report = (await runHmAt(project, project.root, ["doctor", "--json", "--root", wtA], AT_NOW)).json<DoctorReport>();
+    const check = checkOf(report, "store.worktree_local");
+    expect(check.status).toBe("warn");
+    expect(check.summary).toBe("1 linked worktree holds its own .harness-memory/: ignored while the repository has a store, deleted with the worktree");
+    // Native separators, like every other path doctor prints.
+    expect(check.detail).toEqual([wtB]);
+  });
+
+  test("store.workspace warns when sessions in the --root worktree use the repository's store (m2)", async () => {
+    await install();
+    const wt = writeLinkedWorktree(project.root, join(dirname(project.root), "wt-a"));
+    mkdirSync(join(wt, ".harness-memory"));
+    const check = checkOf((await runHmAt(project, project.root, ["doctor", "--json", "--root", wt], AT_NOW)).json<DoctorReport>(), "store.workspace");
+    expect(check.status).toBe("warn");
+    expect(check.summary).toContain(`store ${wt}`);
+    expect(check.summary).toContain(`sessions in ${wt} use the store ${project.root}`);
+    // The repository's own store: no warning.
+    expect(checkOf((await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>(), "store.workspace").status).toBe("info");
+  });
+
+  test("store.worktree_local, repository without a store: the worktree's store is its sessions' own", async () => {
+    const wt = writeLinkedWorktree(project.root, join(dirname(project.root), "wt-a"));
+    mkdirSync(join(wt, ".harness-memory"));
+    const check = checkOf((await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>(), "store.worktree_local");
+    expect(check.summary).toBe("1 linked worktree holds its own .harness-memory/: used only by sessions in that worktree, deleted with the worktree");
+    expect(check.detail).toEqual([wt]);
+  });
+
+  test("hooks.worktree_reach: Windows and project scope only; a warning once the repository has a worktree", async () => {
+    await install();
+    const run = async (platform: NodeJS.Platform) => (await runHm(project, ["doctor", "--json"], { ...AT_NOW, platform })).json<DoctorReport>();
+    expect((await run("linux")).checks.some((c) => c.id === "hooks.worktree_reach")).toBe(false);
+    expect(checkOf(await run("win32"), "hooks.worktree_reach").status).toBe("info");
+    writeLinkedWorktree(project.root, join(dirname(project.root), "wt-a"));
+    const check = checkOf(await run("win32"), "hooks.worktree_reach");
+    expect(check.status).toBe("warn");
+    expect(check.summary).toContain("hm install --host claude --user");
+  });
+
+  test("hooks.worktree_reach is absent for a --user install", async () => {
+    expect((await runHm(project, [...INSTALL_ARGS, "--user"])).code).toBe(0); // writes under project.configDir (CLAUDE_CONFIG_DIR), never the real ~/.claude
+    writeLinkedWorktree(project.root, join(dirname(project.root), "wt-a"));
+    const report = (await runHm(project, ["doctor", "--json"], { ...AT_NOW, platform: "win32" })).json<DoctorReport>();
+    expect(report.checks.some((c) => c.id === "hooks.worktree_reach")).toBe(false);
+  });
+
+  test("scope.worktree_prefixed lists rows learned in a nested worktree before rc.5", async () => {
+    await install();
+    let activeId = "";
+    let candidateId = "";
+    const store = createCliStore({ paths: project.paths, config: loadConfig(project.paths.config), clock: () => NOW });
+    await store.withWriteLock("seed", 5_000, (db) => {
+      const memories = new MemoryRepository(db, { clock: () => NOW });
+      activeId = memories.create(humanMemory({ status: "active", scopeGlob: ".claude/worktrees/x/src/**" })).id;
+      candidateId = memories.create(
+        humanMemory({
+          status: "candidate",
+          scopeGlob: "**/*",
+          lifecycleTriggers: ["before_tool"],
+          triggerSignature: { tool: "edit", target: "path", pattern_kind: "glob", pattern: ".claude/worktrees/x/lib/a.ts" },
+        }),
+      ).id;
+      memories.create(humanMemory({ status: "active", scopeGlob: "src/**" }));
+      return { id: "seed:prefixed", kind: "seed", noop: false, wrote: true };
+    });
+    const check = checkOf((await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>(), "scope.worktree_prefixed");
+    expect(check.status).toBe("warn");
+    expect(check.summary).toBe("2 memory rows carry a .claude/worktrees/<name>/ prefix from before 0.6.0-rc.5");
+    expect(check.detail).toEqual([`hm memory:demote ${activeId}`, `hm memory:reject ${candidateId}`].sort());
+  });
+
+  test("no prefixed rows: the check is not emitted; the order around install.version is unchanged", async () => {
+    await install();
+    const ids = (await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>().checks.map((c) => c.id);
+    expect(ids).not.toContain("scope.worktree_prefixed");
+    expect(ids[ids.indexOf("install.version") + 1]).toBe("install.settings");
+    expect(ids.indexOf("store.workspace")).toBe(ids.indexOf("install.state_ignore") + 1);
   });
 });

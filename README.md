@@ -7,11 +7,12 @@
 
 It is complementary to [claude-mem](https://github.com/thedotmack/claude-mem): claude-mem remembers what happened; harness-memory stops the agent at the moment it is about to repeat a known mistake. No account, no telemetry, no daemon, no LLM call per tool call — the hot path reads one precomputed JSON file.
 
-> **0.6.0-rc.4 — Claude Code only.** Codex hooks arrive in 0.6.1 and OpenCode (V2 plugin) in 0.6.2. v0.5 was an OpenCode plugin; read [Upgrading from 0.5](#upgrading-from-05) before installing 0.6 over an existing `.harness-memory/`. Not on npm yet: install the pre-release tarball, see [Install](#install).
+> **0.6.0-rc.5 — Claude Code only.** Codex hooks arrive in 0.6.1 and OpenCode (V2 plugin) in 0.6.2. v0.5 was an OpenCode plugin; read [Upgrading from 0.5](#upgrading-from-05) before installing 0.6 over an existing `.harness-memory/`. Not on npm yet: install the pre-release tarball, see [Install](#install).
 
 - [How it works in one turn](#how-it-works-in-one-turn)
 - [Requirements](#requirements)
 - [Install](#install)
+- [Worktrees](#worktrees)
 - [How memory is captured and saved](#how-memory-is-captured-and-saved)
 - [The authority model](#the-authority-model)
 - [What gets injected, when](#what-gets-injected-when)
@@ -62,13 +63,13 @@ Three ideas carry the design:
 
 ### Install the release candidate
 
-0.6.0-rc.4 is not on npm yet: `npm install -g harness-memory` still installs **0.5.1, the OpenCode plugin**, which has no `hm` binary. Install the tarball attached to the GitHub pre-release instead:
+0.6.0-rc.5 is not on npm yet: `npm install -g harness-memory` still installs **0.5.1, the OpenCode plugin**, which has no `hm` binary. Install the tarball attached to the GitHub pre-release instead:
 
 ```bash
 node --version                      # ≥ 20; with nvm, the version you will keep (nvm alias default <v>)
 npm uninstall -g harness-memory     # removes a leftover 0.5.1; harmless when nothing is installed
-npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.4/harness-memory-0.6.0-rc.4.tgz
-hm --version                        # 0.6.0-rc.4
+npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.5/harness-memory-0.6.0-rc.5.tgz
+hm --version                        # 0.6.0-rc.5
 cd <your project>
 hm install --host claude            # from a plain terminal, not from a shell inside a Claude Code session
 hm status
@@ -84,7 +85,7 @@ hm status
 Abridged output of `hm install --host claude` on a new project:
 
 ```text
-harness-memory 0.6.0-rc.4 installed for Claude Code
+harness-memory 0.6.0-rc.5 installed for Claude Code
   project     C:\src\my-app
   hooks       9 events → C:\src\my-app\.claude\settings.local.json (exec form)
   node        C:\Program Files\nodejs\node.exe  (claude 2.1.172)
@@ -169,6 +170,29 @@ hm uninstall           # removes the hook entries, the git exclude line and the 
 hm uninstall --purge   # also deletes .harness-memory/ except memory.sqlite.bak-v<N> backups
 ```
 
+## Worktrees
+
+A repository has one store, in its main checkout (`/home/you/repo/.harness-memory/`). A Claude Code session in a linked worktree of that repository — nested under `.claude/worktrees/<name>`, where Claude Code puts its own worktrees, or a sibling directory such as `/home/you/repo-feature-x` made by `git worktree add` — finds the main checkout through the worktree's `.git` pointer file (the hooks read git's files; they never run `git`) and reads and writes that store. Paths are recorded relative to the main checkout: `/home/you/repo-feature-x/src/api.ts` and `/home/you/repo/src/api.ts` both become `src/api.ts`, so a rule learned in one checkout applies in all of them, and the evidence for it adds up in one place.
+
+Install once per repository, from any checkout: `hm install --host claude` run in a linked worktree installs at the main checkout (the store and `.claude/settings.local.json` go there) and names the worktree on a `worktree` line of its report. `hm install --root <worktree>` is refused (exit 2) with the main checkout named instead. An install whose hook script lies inside the worktree (a development build, a worktree-local `node_modules`) is refused as well, because that path would be registered for every checkout and disappears with the worktree; `--hook-script <path>` names one outside it; `hm doctor --fix` does not re-point the hooks to such a script either. Every `hm` command run in a linked worktree acts on the repository's store and says so on stderr — `workspace feature-x (worktree of /home/you/repo)`, or `workspace feature-x (linked worktree without a main checkout)` in a layout that has none — and its `--json` output carries a `workspace` object; `hm status` ends with `| workspace feature-x`. `hm uninstall` in a linked worktree that has a main checkout needs `--root` and prints the two choices: `hm uninstall --root /home/you/repo` (the repository's install, which affects every checkout) or `hm uninstall --root /home/you/repo-feature-x` (a store local to that worktree).
+
+Whether the hooks fire in a worktree session is Claude Code's decision (its documentation, not something harness-memory controls):
+
+| Where the session runs | Project-scope hooks fire in a worktree? |
+|---|---|
+| CLI on Linux / macOS (Claude Code 2.1.211 and later) | yes |
+| Desktop app worktree session | yes, run from the main checkout |
+| CLI on Windows | **no** |
+| Subagents with worktree isolation | yes (hooks from settings run inside subagents) |
+
+On Windows `hm doctor` shows `hooks.worktree_reach` for a project-scope install: a warning once the repository has a linked worktree (or you run it in one), informational otherwise. There are two ways out: run worktree sessions in the desktop app, or register the hooks at user level with `hm install --host claude --user` (writes `~/.claude/settings.json`, so the hooks run for every project Claude Code opens; from any worktree they find the repository's store).
+
+- **A store inside a worktree is ignored while the repository has one.** A `.harness-memory/` at a worktree's root (made by `hm install` there before 0.6.0-rc.5, copied, or checked out with a branch) is not read and not merged. `hm doctor` lists such worktrees (`store.worktree_local`), and `hm install` reports one as a `fork` with the two commands that still reach it: `hm memory:export --root <worktree>` and `hm uninstall --purge --root <worktree>`. Other commands (`hm memory:export`, `hm uninstall`, `hm doctor`, …) reach it with `--root <worktree>`; `hm install` does not, as above. While the repository has no store, a worktree's own store keeps working as before.
+- **Rows learned in a nested worktree before 0.6.0-rc.5** carry a `.claude/worktrees/<name>/` prefix in their scope; `hm doctor` lists them (`scope.worktree_prefixed`) with the `hm memory:demote <id>` or `hm memory:reject <id>` for each, and the rule is learned again with a canonical scope the next time it applies.
+- **Bare repositories** (plain, or the `.bare` container layout), repositories made with `separate-git-dir` and worktrees of a submodule have no main checkout: each worktree keeps its own store, as before, and `hm doctor` (`store.workspace`) says `no main checkout`.
+- **Not rewritten:** paths inside command text (`cd /home/you/repo-feature-x && npm test` stays as typed), absolute paths in prompts, and Glob / Grep patterns.
+- **`ws=` shows which checkout a call came from.** Every `logs/hooks.log` line carries `ws=<name>` before its status (the worktree directory's base name, whitespace and `=` replaced, at most 40 characters; `ws=-` outside a linked worktree), and the ledger's `prompt` line carries `ws`, which `hm trace` prints. It is a label, not a path: two worktrees with the same base name share it.
+
 ## How memory is captured and saved
 
 ```text
@@ -183,7 +207,7 @@ Every hook appends **one JSON line** (≤ 32 KB, a single `appendFileSync`, cred
 
 | line | written by | fields (caps) |
 |---|---|---|
-| `prompt` | `prompt` | `text` (4,000 chars), `correction`, `remember`, `grant` |
+| `prompt` | `prompt` | `text` (4,000 chars), `correction`, `remember`, `grant`, `ws` (optional: the worktree label, only in a linked worktree) |
 | `fired` | `pre-tool` | `memory_ids`, `rule_codes`, `tool`, `target_digest` (120), `delivery`, `decision`, `enforcement`, `signature_keys` |
 | `tool_ok` | `post-tool` | `tool` (canonical), `host_tool`, `shell_dialect`, `input_digest` (500), `scope_refs`, `program_token`, `output_head` (2,000) / `output_tail` (1,000), `resolution_of` |
 | `tool_fail` | `post-tool-failure` | the `tool_ok` fields + `error` (1,500), `exit_code`, `is_interrupt`, `failure_class` (`exit_N`, `enoent`, `eacces`, `timeout`, `interrupt`, `other`), `failure_sig` |
@@ -368,9 +392,9 @@ Environment variables: `HARNESS_MEMORY_DISABLE=1` makes every hook exit before r
 
 ## CLI reference
 
-Binary `harness-memory`, alias `hm`. Every command accepts `--json` (machine-readable output), `--db <path>` (database file; `<x>/.harness-memory/memory.sqlite` also selects project `<x>`) and `--root <dir>` (project root; default: the nearest ancestor holding `.harness-memory/`, else `.git/`, else the cwd). `hm <command> --help` lists a command's options; `hm --version` prints the version.
+Binary `harness-memory`, alias `hm`. Every command accepts `--json` (machine-readable output), `--db <path>` (database file; `<x>/.harness-memory/memory.sqlite` also selects project `<x>`) and `--root <dir>` (project root, taken literally; default: the store of the repository the current directory belongs to — in a linked worktree the main checkout's store, see [Worktrees](#worktrees) — else the nearest ancestor holding `.git/`, else the cwd). Run in a linked worktree, every command notes `workspace <name> (worktree of <main checkout>)` on stderr (`workspace <name> (linked worktree without a main checkout)` in a layout without one) and `--json` objects carry a `workspace` field. `hm <command> --help` lists a command's options; `hm --version` prints the version.
 
-Exit codes: `0` ok · `1` error · `2` usage error, unknown command, or a command not in this build · `75` the database lock is busy (another writer holds `locks/db.lock`; retry).
+Exit codes: `0` ok · `1` error · `2` usage error, unknown command, or a command not in this build · `75` the database lock is busy (another writer holds `locks/db.lock`; retry), or `hm import` found `locks/worker.lock` held for 60 s and imported nothing.
 
 > `hm eval:live` (the live three-arm evaluation) is the only command `hm --help` still marks `(not in this build)`; it prints a one-line explanation and exits 2.
 
@@ -378,14 +402,14 @@ Exit codes: `0` ok · `1` error · `2` usage error, unknown command, or a comman
 | Command | What it does |
 |---|---|
 | **Install** | |
-| `hm install --host claude [--user] [--with-embeddings] [--hook-form auto\|exec\|shell] [--hook-script <path>] [--skip-probe] [--skip-self-test]` | Register the hooks, migrate the database (backup first), build the snapshot, probe the extraction provider and run the hook self-test. `--user` writes `~/.claude/settings.json`; `--with-embeddings` installs `@xenova/transformers` and enables dense retrieval. |
-| `hm uninstall [--purge] [--user]` | Remove the hook entries the manifest points at, the `.git/info/exclude` line and the manifest; `--purge` also deletes `.harness-memory/` except `memory.sqlite.bak-v<N>`; `--user` (without a manifest) also strips `~/.claude/settings.json`. |
-| `hm doctor [--fix] [--host-debug <path>] [--self-test] [--hook-script <path>]` | Cross-check manifest vs registered hooks, node path, last call per event and p95 from `hooks.log`, database (`quick_check`, `user_version`), snapshot freshness, unreachable memories, queue depth, last extraction, probe, locks, embeddings, Git Bash. `--fix` rewrites moved node / hook paths and rebuilds the snapshot; `--self-test` runs the `session-start` hook once; `--host-debug` counts `finished with status N` lines in a Claude Code debug log. `install.version` compares the installed version (manifest / `meta.installed_version`) with the running package and, when older, warns and lists what `hm install` would change. |
-| `hm db:migrate` | Apply pending schema migrations under the lock (copies `memory.sqlite` to `.bak-v<N>` first) and rebuild the snapshot. |
+| `hm install --host claude [--user] [--with-embeddings] [--hook-form auto\|exec\|shell] [--hook-script <path>] [--skip-probe] [--skip-self-test]` | Register the hooks, migrate the database (backup first), build the snapshot, probe the extraction provider and run the hook self-test. `--user` writes `~/.claude/settings.json`; `--with-embeddings` installs `@xenova/transformers` and enables dense retrieval. From a linked worktree it installs for the repository at the main checkout; a `--root` inside a linked worktree is refused (exit 2), and so is a hook script inside the worktree unless `--hook-script` names it ([Worktrees](#worktrees)). |
+| `hm uninstall [--purge] [--user]` | Remove the hook entries the manifest points at, the `.git/info/exclude` line and the manifest; `--purge` also deletes `.harness-memory/` except `memory.sqlite.bak-v<N>`; `--user` (without a manifest) also strips `~/.claude/settings.json`. In a linked worktree that has a main checkout it needs `--root` (exit 2 without it) and prints the two explicit commands. |
+| `hm doctor [--fix] [--host-debug <path>] [--self-test] [--hook-script <path>]` | Cross-check manifest vs registered hooks, node path, last call per event and p95 from `hooks.log`, database (`quick_check`, `user_version`), snapshot freshness, unreachable memories, queue depth, last extraction, probe, locks, embeddings, Git Bash. `--fix` rewrites moved node / hook paths and rebuilds the snapshot; `--self-test` runs the `session-start` hook once; `--host-debug` counts `finished with status N` lines in a Claude Code debug log. `install.version` compares the installed version (manifest / `meta.installed_version`) with the running package and, when older, warns and lists what `hm install` would change. `store.workspace` names the store, the checkout and the number of linked worktrees; `store.worktree_local` lists worktrees that hold their own `.harness-memory/`; `scope.worktree_prefixed` lists rows whose scope carries a `.claude/worktrees/<name>/` prefix; `hooks.worktree_reach` (Windows, project-scope install) says that CLI sessions in a worktree do not load the hooks. |
+| `hm db:migrate` | Apply pending schema migrations under the lock (copies `memory.sqlite` to `.bak-v<N>` first) and rebuild the snapshot. Refuses a missing database (exit 1): only `hm install` creates one. |
 | `hm db:rollback [--to <version>] [--yes]` | Restore `memory.sqlite.bak-v<N>` (newest by default) after a y/N confirmation (`--yes` / `-y` when there is no TTY); keeps the replaced file as `memory.sqlite.rollback-<ts>` and removes `.prev` and the snapshot. The next writer migrates forward again — downgrade or `hm uninstall` first. |
-| `hm snapshot:rebuild` | Rebuild `snapshot/active.v1.json`, `lexical.v1.json`, `recall.v1.json` when `recall.enabled` (and `dense.v1.bin`) from the database; migrates first when needed. |
+| `hm snapshot:rebuild` | Rebuild `snapshot/active.v1.json`, `lexical.v1.json`, `recall.v1.json` when `recall.enabled` (and `dense.v1.bin`) from the database; migrates first when needed. Refuses a missing database (exit 1). |
 | **Status** | |
-| `hm status` | One line: `active N (auto M) \| candidates C \| proposals P (E expiring) \| queue Q (waiting: reason) \| last extraction <ago> <status> \| probe <result> \| snapshot fresh\|stale\|missing \| p95 <ms>`, plus a `probe:` hint line when the provider needs attention. Exit 1 when not installed. Appends ` \| upgrade: run hm install` when the installed version is older than the running package; `--json` carries `version: {running, manifest, installed}`. |
+| `hm status` | One line: `active N (auto M) \| candidates C \| proposals P (E expiring) \| queue Q (waiting: reason) \| last extraction <ago> <status> \| probe <result> \| snapshot fresh\|stale\|missing \| p95 <ms>`, plus a `probe:` hint line when the provider needs attention. Exit 1 when not installed. Appends ` \| upgrade: run hm install` when the installed version is older than the running package; `--json` carries `version: {running, manifest, installed}`. Run in a linked worktree the line ends with ` \| workspace <name>`. |
 | **Review** | |
 | `hm review [--json] [--list] [--keys <a,r,s,p,q>] [--accept-all-kind <kind>]` | Interactive review of proposals, candidates and unconfirmed imports in the order described above (keys `a` / `r` / `s` / `t` / `p` / `q`). Non-interactive paths: `--list` prints the queue without prompting, `--keys` replays a comma-separated key sequence over the queue (scripts, tests), `--accept-all-kind <kind>` accepts every open proposal of one kind (or `import` to confirm all unconfirmed imports), `--json` prints the queue as JSON. |
 | `hm proposals:list [--kind <kind>]` | List open proposals. |
@@ -414,10 +438,10 @@ Exit codes: `0` ok · `1` error · `2` usage error, unknown command, or a comman
 | `hm trace <session_key>` | Ledger timeline of a session: prompts, fired memories, tool calls, failures and resolutions. |
 | `hm recall <query> [--limit <n>] [--since <iso>]` | Search past episodes by their summaries — what `before_model` recalls when `recall.enabled` is on: prints date, session (`<host>-<key>`, usable with `hm trace`), kind (`extracted` = the extractor's summary, `derived` = the worker's deterministic one) and summary, newest-relevant first. Reads `snapshot/recall.v1.json` when it is fresh, else the database (and says which). `--since` filters on `closed_at`; the command applies no score threshold. With recall disabled it says so and exits 0. |
 | **Import** | |
-| `hm import [--from <file>] [--from auto-memory] [--auto-memory] [--include-project] [--memory-dir <dir>] [--yes] [--sync] [--dry-run] [--provider <name>]` | Split `CLAUDE.md` / `AGENTS.md` / `.cursorrules` bullets — or, with `--from auto-memory` (`--auto-memory`), the `type: feedback` notes of Claude Code's auto memory under `~/.claude/projects/<slug>/memory/` (`--include-project` adds `type: project` notes; `--memory-dir <dir>` names the directory when it cannot be derived) — into import episodes, run the extractor with `action = create`, show a confirmation table and insert the confirmed rows as `human` / `import` memories with `source_ref = import:<file>#L<n>` (`import:auto-memory:<file>#L<n>`). Bullets that cannot be typed yet (no extraction CLI) are stored verbatim as `advise` rows and typed later. `--yes` skips confirmation (`import_unconfirmed = 1`, enforcement capped at `advise`, shown in `hm review`); `--sync` stales rows whose bullets disappeared (directory-wide for auto-memory); `--dry-run` previews. Re-runs are idempotent by line hash. |
+| `hm import [--from <file>] [--from auto-memory] [--auto-memory] [--include-project] [--memory-dir <dir>] [--yes] [--sync] [--dry-run] [--provider <name>]` | Split `CLAUDE.md` / `AGENTS.md` / `.cursorrules` bullets — or, with `--from auto-memory` (`--auto-memory`), the `type: feedback` notes of Claude Code's auto memory under `~/.claude/projects/<slug>/memory/` (`--include-project` adds `type: project` notes; `--memory-dir <dir>` names the directory when it cannot be derived) — into import episodes, run the extractor with `action = create`, show a confirmation table and insert the confirmed rows as `human` / `import` memories with `source_ref = import:<file>#L<n>` (`import:auto-memory:<file>#L<n>`). Bullets that cannot be typed yet (no extraction CLI) are stored verbatim as `advise` rows and typed later. `--yes` skips confirmation (`import_unconfirmed = 1`, enforcement capped at `advise`, shown in `hm review`); `--sync` stales rows whose bullets disappeared (directory-wide for auto-memory); `--dry-run` previews. Re-runs are idempotent by line hash. The bullets are prepared only once the extraction worker's `locks/worker.lock` is held: when another worker holds it, `hm import` waits (5 s, then up to 55 s more, with a note on stderr) and, still busy, writes nothing and exits 75. In a linked worktree the default file is read from the repository's store root. |
 | **Evaluation** | |
 | `hm eval:latency [--local] [--runs <n>] [--threshold <ms>] [--memories <n>] [--large] [--hook-script <path>]` | Spawn `dist/hook.js pre-tool` 50× against a generated 300-memory fixture and report min / p50 / p95 / max; exits 1 when p95 exceeds the budget (default 90 ms, `--threshold`). `--local` measures the installed project instead of a fixture, `--large` adds an informational 2,000-memory pass, `--hook-script` points at another `dist/hook.js`. |
-| `hm eval:replay [--scenario <ids>] [--fixtures <dir>] [--keep] [--verbose]` | Replay the recorded ledger fixtures s01–s16 through the real hooks and the worker with the replay provider and check the scenario assertions (needs the repository checkout's `test/fixtures/replay`, or `--fixtures`); exits 1 on any failing check. `--keep` leaves each scenario's temp project on disk. |
+| `hm eval:replay [--scenario <ids>] [--fixtures <dir>] [--keep] [--verbose]` | Replay the recorded ledger fixtures s01–s18 through the real hooks and the worker with the replay provider and check the scenario assertions (needs the repository checkout's `test/fixtures/replay`, or `--fixtures`); exits 1 on any failing check. `--keep` leaves each scenario's temp project on disk. |
 | `hm eval:live` | Live three-arm evaluation (markdown only / native auto-memory / harness-memory) — later release. |
 <!-- cli-reference:end -->
 
@@ -439,7 +463,7 @@ Names and flags are taken from the dispatcher (`src/cli/registry.ts` and the com
 | `install.version WARN` in `hm doctor`, `\| upgrade: run hm install` in `hm status` | The install manifest / `meta.installed_version` is older than the running package; the WARN's detail lines list what `hm install --host claude` would change (`autonomy_level standard → full`, the `extraction.auto_activate_types` default, pending migrations, hook paths). Run it with Claude Code closed. `… the recorded hooks and schema are ahead of this build` means a downgraded package: reinstall the newer one, or re-run `hm install`. |
 | `snapshot stale` for more than a minute | Hooks saw a database newer than the snapshot and requested a reindex (`snapshot/.reindex-requested`, throttled to one per 60 s) but `node dist/worker.js <root> reindex` did not run — look at `logs/worker.log`, or run `hm snapshot:rebuild`. |
 | `queue` grows, `dead` episodes in `hm doctor` | Three failed attempts (1 h / 6 h back-off) make an episode `dead`; `hm queue show <id>` has `last_error`, `hm queue retry <id>` requeues it. |
-| exit code `75` | Another writer holds `locks/db.lock` (worker or CLI). Retry; a stale lock (heartbeat > 120 s or dead pid) is taken over automatically and reported by `hm doctor` (`locks.db`). |
+| exit code `75` | Another writer holds `locks/db.lock` (worker or CLI). Retry; a stale lock (heartbeat > 120 s or dead pid) is taken over automatically and reported by `hm doctor` (`locks.db`). From `hm import`, `75` can also mean that `locks/worker.lock` stayed busy for 60 s: nothing was imported, run it again. |
 | `database … is newer than this build` | The database was migrated by a newer harness-memory; upgrade the package. Hooks and read-only commands keep working. |
 | Memories fire too often / wrong memory | `hm memory:why --tool bash --target "<command>"` explains every suppression (`recently_fired` = the advise cooldown); `hm memory:list --signature-unsupported` lists stored signatures that match none of the row's own cited lines (V13's check over the stored excerpts; report only), `hm memory:edit <id> --signature <spec>` narrows one (active rows only; the row becomes `human`), `hm memory:enforce <id> advise` lowers a row, `hm memory:demote <id>` retires it; an auto row overridden three times downgrades itself. For `before_model`, `hm memory:why --prompt "<text>"` shows the lexical gates (`low_coverage`). |
 | A `confirm` policy never asks | Under `permission_mode` `bypassPermissions` / `dontAsk` there is nobody to ask, so `confirm` becomes `soft_deny` (`delivery = before_downgraded` in the `fired` line). |
@@ -452,10 +476,11 @@ Names and flags are taken from the dispatcher (`src/cli/registry.ts` and the com
 **`logs/hooks.log`** has one line per hook call:
 
 ```text
-2026-11-08T12:00:01.234Z pre-tool tool=bash gen=42 activated=1 suppressed=17 decision=deny delivery=before enforcement=soft_deny dur=48ms ok
+2026-11-08T12:00:01.234Z pre-tool tool=bash gen=42 activated=1 suppressed=17 decision=deny delivery=before enforcement=soft_deny dur=48ms ws=- ok
+2026-11-08T12:04:10.502Z session-start tool=- gen=42 activated=0 suppressed=0 decision=none delivery=none enforcement=- dur=14ms ws=feature-x ok
 ```
 
-`status` is `ok`, `bad_stdin`, `snapshot_missing`, `disabled`, `not_installed`, `skipped:<reason>` or `error:<code>`; `gen` is the snapshot's `db_generation`. `HARNESS_MEMORY_DEBUG=1` (or `log.debug: true`) adds a JSON line per call with the hook's detail: for `prompt`, `activated` (id, source `lexical` / `dense` / `both` / `baseline`, score, lexical raw and normalized scores, matched query terms) and the top three `near_misses` below the gates (id, suppression kind — `retrieval_miss` or `low_coverage` —, normalized score, matched terms) next to every suppression with its kind; for `pre-tool`, every suppression with its kind (`signature_mismatch`, `already_fired`, `recently_fired`, …). The summary line itself carries counts, not ids. Hooks never fail the host: any exception becomes one log line, `{}` on stdout and exit 0. `logs/worker.log` has the worker's lease / extraction / end lines (`lease … waiting=<reason>` names what blocks the queue). `HARNESS_MEMORY_DISABLE=1` in Claude Code's environment turns every hook into an immediate exit when you need to rule harness-memory out.
+`status` is `ok`, `bad_stdin`, `snapshot_missing`, `disabled`, `not_installed`, `skipped:<reason>` or `error:<code>`; `gen` is the snapshot's `db_generation`; `ws` names the linked worktree the call came from (`-` outside one, see [Worktrees](#worktrees)) and always comes right before the status. `HARNESS_MEMORY_DEBUG=1` (or `log.debug: true`) adds a JSON line per call with the hook's detail: for `prompt`, `activated` (id, source `lexical` / `dense` / `both` / `baseline`, score, lexical raw and normalized scores, matched query terms) and the top three `near_misses` below the gates (id, suppression kind — `retrieval_miss` or `low_coverage` —, normalized score, matched terms) next to every suppression with its kind; for `pre-tool`, every suppression with its kind (`signature_mismatch`, `already_fired`, `recently_fired`, …). The summary line itself carries counts, not ids. Hooks never fail the host: any exception becomes one log line, `{}` on stdout and exit 0. `logs/worker.log` has the worker's lease / extraction / end lines (`lease … waiting=<reason>` names what blocks the queue). `HARNESS_MEMORY_DISABLE=1` in Claude Code's environment turns every hook into an immediate exit when you need to rule harness-memory out.
 
 ## Privacy and security
 

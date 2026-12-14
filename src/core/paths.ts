@@ -7,9 +7,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, posix, resolve, sep } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 
 export const HARNESS_DIR_NAME = ".harness-memory";
 export const DB_FILE_NAME = "memory.sqlite";
@@ -128,32 +128,83 @@ export function stateDirectories(paths: HarnessPaths): string[] {
 }
 
 /**
- * Project root = first ancestor of `cwd` (inclusive) containing `.harness-memory/`; otherwise the
- * first ancestor containing `.git/`; otherwise `cwd` itself (spec §3.4). The user-level
+ * Project root = first ancestor of `cwd` (inclusive) with a project store (`nearestStore`); otherwise the
+ * first ancestor containing `.git`; otherwise `cwd` itself (spec §3.4). The user-level
  * `~/.harness-memory/` (model cache, worker cwd, v0.5 global DB) is never a project install.
  */
 export function findProjectRoot(cwd: string): string {
   const start = resolve(cwd);
-  const withHarness = findAncestorContaining(start, HARNESS_DIR_NAME, userHarnessDir());
-  if (withHarness !== null) return withHarness;
-  const withGit = findAncestorContaining(start, ".git");
-  return withGit ?? start;
+  return nearestStore(start) ?? findAncestorContaining(start, ".git") ?? start;
 }
 
 /** Null when no ancestor has a project-level `.harness-memory/` (hooks then exit immediately with status not_installed). */
 export function findInstalledRoot(cwd: string): string | null {
-  return findAncestorContaining(resolve(cwd), HARNESS_DIR_NAME, userHarnessDir());
+  return nearestStore(cwd);
 }
 
-function findAncestorContaining(start: string, name: string, excludeDir?: string): string | null {
-  let current = start;
+/**
+ * Nearest ancestor of `resolve(cwd)` (inclusive) whose `.harness-memory` is a directory and not the user-level
+ * one, spelled as an ancestor of `resolve(cwd)`. Never throws: an entry that cannot be read counts as absent.
+ */
+export function nearestStore(cwd: string): string | null {
+  let current = resolve(cwd);
   for (;;) {
-    const candidate = join(current, name);
-    if ((excludeDir === undefined || resolve(candidate) !== resolve(excludeDir)) && existsSync(candidate)) return current;
+    const candidate = join(current, HARNESS_DIR_NAME);
+    if (isDirectory(candidate) && !isUserLevelDir(candidate)) return current;
     const parent = dirname(current);
     if (parent === current) return null;
     current = parent;
   }
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+function findAncestorContaining(start: string, name: string): string | null {
+  let current = start;
+  for (;;) {
+    if (existsSync(join(current, name))) return current;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+/**
+ * The real path (D3): `realpathSync.native` (symlinks, 8.3 short names and case on Windows), else
+ * `realpathSync`, else `resolve` (a path that does not exist). Never throws.
+ */
+export function realPath(path: string): string {
+  const absolute = resolve(path);
+  try {
+    return realpathSync.native(absolute);
+  } catch {
+    try {
+      return realpathSync(absolute);
+    } catch {
+      return absolute;
+    }
+  }
+}
+
+/**
+ * Path identity (D3): the real path with forward slashes and no trailing slash (a file-system root keeps its
+ * own), lower-cased on win32.
+ */
+export function pathKey(path: string): string {
+  let key = realPath(path).split("\\").join("/");
+  while (key.length > 1 && key.endsWith("/") && !/^[A-Za-z]:\/$/.test(key)) key = key.slice(0, -1);
+  return process.platform === "win32" ? key.toLowerCase() : key;
+}
+
+/** True when `dir` is the user-level `~/.harness-memory` (`HARNESS_MEMORY_HOME`), however it is spelled. */
+export function isUserLevelDir(dir: string): boolean {
+  return pathKey(dir) === pathKey(userHarnessDir());
 }
 
 /** sha1(host + ':' + session_id).slice(0, 16) */
@@ -161,11 +212,14 @@ export function sessionKey(host: string, sessionId: string): string {
   return createHash("sha1").update(`${host}:${sessionId}`, "utf8").digest("hex").slice(0, 16);
 }
 
-/** Stable per-repository hash from the normalized absolute root path. */
+/** Stable per-repository hash of the root's path identity (`pathKey`: the real path, so a symlink hashes like its target). */
 export function repoHash(root: string): string {
-  let normalized = resolve(root).split(sep).join("/");
-  if (process.platform === "win32") normalized = normalized.toLowerCase();
-  return createHash("sha1").update(normalized, "utf8").digest("hex").slice(0, 16);
+  return keyHash(pathKey(root));
+}
+
+/** `repoHash` of a path whose `pathKey` the caller already has. */
+function keyHash(key: string): string {
+  return createHash("sha1").update(key, "utf8").digest("hex").slice(0, 16);
 }
 
 export function userHarnessDir(): string {
@@ -191,6 +245,14 @@ export function ledgerFile(paths: HarnessPaths, host: string, key: string): stri
 
 export function stateFile(paths: HarnessPaths, host: string, key: string): string {
   return join(paths.stateDir, `${host}-${key}.json`);
+}
+
+/**
+ * The worktree list cache of the repository whose common git directory is `commonDir` (§2.2). `commonKey`,
+ * when given, must be `pathKey(commonDir)`: a caller that already resolved it saves the second real-path lookup.
+ */
+export function worktreeCacheFile(stateDir: string, commonDir: string, commonKey: string = pathKey(commonDir)): string {
+  return join(stateDir, `worktrees-${keyHash(commonKey)}.json`);
 }
 
 export function notifyFile(paths: HarnessPaths, host: string, key: string): string {

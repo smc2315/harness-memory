@@ -58,7 +58,7 @@ describe.skipIf(!built)("dist smoke (requires npm run build)", () => {
     expect(() => JSON.parse(result.stdout)).not.toThrow();
     const lines = readFileSync(log, "utf8").trimEnd().split("\n");
     expect(lines.length).toBeGreaterThan(before - 1);
-    expect(lines[lines.length - 1]).toMatch(/^\d{4}-\d{2}-\d{2}T[^ ]+ session-start tool=- gen=\d+ activated=\d+ suppressed=\d+ decision=none delivery=none enforcement=- dur=\d+ms ok$/);
+    expect(lines[lines.length - 1]).toMatch(/^\d{4}-\d{2}-\d{2}T[^ ]+ session-start tool=- gen=\d+ activated=\d+ suppressed=\d+ decision=none delivery=none enforcement=- dur=\d+ms ws=- ok$/);
   });
 
   test("hm status prints the one-line summary", () => {

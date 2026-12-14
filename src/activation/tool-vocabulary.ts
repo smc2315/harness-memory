@@ -3,7 +3,8 @@
  *
  * Pure module: no database, no I/O. Host adapters call `canonicalizeHostTool` on every tool event;
  * the pre-tool hook calls `pickTarget` to obtain the string a signature is matched against and the
- * path-like tokens used for scope intersection.
+ * path-like tokens used for scope intersection. A `PathContext` (0.6.0-rc.5 §2.1) makes a path under any checkout of
+ * the repository the main checkout's path before targets and refs are derived; it is built by the caller.
  */
 
 import { HOOK_IO_LIMITS } from "../core/hook-types";
@@ -13,10 +14,12 @@ import {
   isCanonicalTool,
   toolFamily,
   type CanonicalTool,
+  type CanonicalToolFamily,
   type Host,
   type ShellDialect,
   type SignatureTarget,
 } from "../core/vocabulary";
+import type { PathContext } from "../core/workspace";
 import { primaryProgramToken } from "./signature";
 
 export interface HostToolCanonicalization {
@@ -211,13 +214,48 @@ function isAbsoluteLike(value: string): boolean {
   return value.startsWith("/") || value.startsWith("~") || DRIVE_PATH.test(value);
 }
 
-/** Makes an absolute path repository-relative when it lies under `root`; null when it is outside. */
-export function relativizeToRoot(absolute: string, root: string | undefined): string | null {
-  if (root === undefined) return null;
-  let candidate = normalizeSlashes(absolute);
+/** The project root as a plain string (today's behaviour) or a `PathContext` whose rewrites map checkouts onto it. */
+export type RootSpec = string | PathContext;
+
+/** Forward slashes, single separators, the Git Bash drive form `/c/x` as `C:/x`. */
+function normalizeCandidate(absolute: string): string {
+  const candidate = normalizeSlashes(absolute);
   const gitBash = GIT_BASH_DRIVE.exec(candidate);
-  if (gitBash !== null) candidate = `${gitBash[1]!.toUpperCase()}:/${gitBash[2]!}`;
-  const normalizedRoot = normalizeRoot(root);
+  return gitBash === null ? candidate : `${gitBash[1]!.toUpperCase()}:/${gitBash[2]!}`;
+}
+
+/**
+ * The first rewrite whose `from` is the candidate or one of its ancestors (at a `/` boundary) applied once, or null
+ * when none matched. Case-insensitive only when either side has a drive letter.
+ */
+function matchRewrite(candidate: string, context: PathContext): string | null {
+  for (const rewrite of context.rewrites) {
+    const from = normalizeRoot(rewrite.from);
+    if (from.length === 0) continue;
+    const caseInsensitive = DRIVE_PATH.test(from) || DRIVE_PATH.test(candidate);
+    const left = caseInsensitive ? candidate.toLowerCase() : candidate;
+    const right = caseInsensitive ? from.toLowerCase() : from;
+    if (left === right || left.startsWith(`${right}/`)) return normalizeRoot(rewrite.to) + candidate.slice(from.length);
+  }
+  return null;
+}
+
+/**
+ * Normalised absolute path (slashes, Git Bash drive form); with a PathContext the first matching rewrite is applied, once.
+ * This is the spelling paths are compared in. `pickTarget` uses it for a target only when a rewrite matched; a target
+ * no rewrite matched keeps today's spelling.
+ */
+export function canonicalizePath(absolute: string, root: RootSpec | undefined): string {
+  const candidate = normalizeCandidate(absolute);
+  if (root === undefined || typeof root === "string") return candidate;
+  return matchRewrite(candidate, root) ?? candidate;
+}
+
+/** Makes an absolute path repository-relative when it lies under `root` (after the rewrites of a PathContext); null when it is outside. */
+export function relativizeToRoot(absolute: string, root: RootSpec | undefined): string | null {
+  if (root === undefined) return null;
+  const candidate = canonicalizePath(absolute, root);
+  const normalizedRoot = normalizeRoot(typeof root === "string" ? root : root.root);
   const caseInsensitive = DRIVE_PATH.test(normalizedRoot) || DRIVE_PATH.test(candidate);
   const left = caseInsensitive ? candidate.toLowerCase() : candidate;
   const right = caseInsensitive ? normalizedRoot.toLowerCase() : normalizedRoot;
@@ -248,6 +286,13 @@ function hasForeignColon(value: string): boolean {
   return !(DRIVE_PATH.test(value) && value.indexOf(":", 2) === -1);
 }
 
+/** The ledger redaction plus `NAME=value` secrets, with `<redacted>` spelled as one delimiter-free token. */
+function scrubCredentials(text: string): string {
+  return redactCredentials(text)
+    .replaceAll(REDACTED, REDACTED_TOKEN)
+    .replace(SECRET_ASSIGNMENT, (_match, name: string, assign: string) => `${name}${assign}${REDACTED_TOKEN}`);
+}
+
 /**
  * Repository-relative, forward-slash, path-like tokens in free text (commands, JSON tool input).
  * Quotes, `./`, flags, trailing punctuation and `:line:col` suffixes are stripped; URLs, variables,
@@ -256,14 +301,11 @@ function hasForeignColon(value: string): boolean {
  * never surface as a ref; tokens over 256 chars, `host:path`-style tokens and refs past a 4,000-char
  * total are dropped so the refs stay bounded (§5.1 line cap).
  */
-export function extractScopeRefs(text: string, root?: string): string[] {
+export function extractScopeRefs(text: string, root?: RootSpec): string[] {
   const refs: string[] = [];
   const seen = new Set<string>();
   let totalChars = 0;
-  const scrubbed = redactCredentials(text)
-    .replaceAll(REDACTED, REDACTED_TOKEN)
-    .replace(SECRET_ASSIGNMENT, (_match, name: string, assign: string) => `${name}${assign}${REDACTED_TOKEN}`);
-  for (const raw of splitTokens(scrubbed)) {
+  for (const raw of splitTokens(scrubCredentials(text))) {
     const token = cleanToken(raw);
     if (token.length === 0 || token.length > MAX_SCOPE_REF_CHARS) continue;
     if (token.startsWith("-") || token.includes("$") || URL_TOKEN.test(token)) continue;
@@ -301,6 +343,24 @@ export function extractScopeRefs(text: string, root?: string): string[] {
   return refs;
 }
 
+/**
+ * §2.4: the ref of a path tool is its (canonical) target, or null (D7). Only the filters that keep a ref bounded and safe
+ * apply: absolute targets, targets with a colon other than a drive letter's (a URL, `host:path`, as in rc.4),
+ * credential-shaped targets, `..` segments, refs without a letter or digit and refs over 256 characters have none; a
+ * glob tail is cut. Spaces, brackets and `$` are part of a real file name, not delimiters.
+ */
+export function pathTargetRef(target: string): string | null {
+  if (isAbsoluteLike(target)) return null;
+  if (hasForeignColon(target)) return null;
+  if (scrubCredentials(target) !== target) return null;
+  const value = stripGlobTail(target).replace(/\/+$/, "");
+  if (value.length === 0 || value === "." || value === "..") return null;
+  if (value.split("/").includes("..")) return null;
+  if (!/[A-Za-z0-9]/.test(value)) return null;
+  if (value.length > MAX_SCOPE_REF_CHARS) return null;
+  return value;
+}
+
 /** Program tokens share the scope-ref cap: a longer first token is a pasted blob, not a program. */
 function clipProgramToken(token: string | null): string | null {
   return token !== null && token.length > MAX_SCOPE_REF_CHARS ? token.slice(0, MAX_SCOPE_REF_CHARS) : token;
@@ -322,8 +382,8 @@ export interface PickedTarget {
 
 export interface PickTargetOptions {
   dialect?: ShellDialect | null;
-  /** Project root used to make absolute paths repository-relative. */
-  root?: string;
+  /** Project root (or a PathContext over it) used to make absolute paths repository-relative. */
+  root?: RootSpec;
 }
 
 function readString(input: Record<string, unknown>, keys: readonly string[]): string | null {
@@ -348,6 +408,14 @@ function digestJson(value: unknown): string | null {
   }
 }
 
+/** The tool families whose target is a path (§2.4): one ref, the target itself (`pathTargetRef`). */
+export const PATH_TOOL_FAMILIES = ["edit", "write", "read", "glob", "grep"] as const satisfies readonly CanonicalToolFamily[];
+export type PathToolFamily = (typeof PATH_TOOL_FAMILIES)[number];
+
+export function isPathToolFamily(family: string): family is PathToolFamily {
+  return (PATH_TOOL_FAMILIES as readonly string[]).includes(family);
+}
+
 /**
  * bash → `command`; edit/write/read/glob/grep → `file_path` | `path` | `notebook_path`; fetch → `url`;
  * mcp/task/other → `JSON.stringify(input).slice(0, 2000)` as `any`.
@@ -355,6 +423,26 @@ function digestJson(value: unknown): string | null {
 export function pickTarget(canonical: CanonicalTool, toolInput: unknown, options: PickTargetOptions = {}): PickedTarget {
   const input = asRecord(toolInput);
   const family = toolFamily(canonical);
+
+  if (isPathToolFamily(family)) {
+    const path = readString(input, ["file_path", "path", "notebook_path", "filePath", "file"]);
+    if (path === null) return { kind: "path", target: null, scopeRefs: [], programToken: null };
+    let target = normalizeSlashes(path.trim());
+    if (isAbsoluteLike(target)) {
+      const relative = relativizeToRoot(target, options.root);
+      if (relative !== null) {
+        target = relative;
+      } else if (options.root !== undefined && typeof options.root !== "string") {
+        // a checkout root itself, or a path outside the store, under a worktree: the main checkout's spelling (D6).
+        // A target no rewrite matched keeps today's spelling (no Git Bash conversion), so its input_digest is rc.4's.
+        target = matchRewrite(normalizeCandidate(target), options.root) ?? target;
+      }
+    } else {
+      target = target.replace(/^(\.\/)+/, "");
+    }
+    const ref = pathTargetRef(target);
+    return { kind: "path", target, scopeRefs: ref === null ? [] : [ref], programToken: null };
+  }
 
   switch (family) {
     case "bash": {
@@ -367,22 +455,6 @@ export function pickTarget(canonical: CanonicalTool, toolInput: unknown, options
         scopeRefs: extractScopeRefs(command, options.root),
         programToken: clipProgramToken(primaryProgramToken(command, options.dialect ?? null)),
       };
-    }
-    case "edit":
-    case "write":
-    case "read":
-    case "glob":
-    case "grep": {
-      const path = readString(input, ["file_path", "path", "notebook_path", "filePath", "file"]);
-      if (path === null) return { kind: "path", target: null, scopeRefs: [], programToken: null };
-      let target = normalizeSlashes(path.trim());
-      if (isAbsoluteLike(target)) {
-        const relative = relativizeToRoot(target, options.root);
-        if (relative !== null) target = relative;
-      } else {
-        target = target.replace(/^(\.\/)+/, "");
-      }
-      return { kind: "path", target, scopeRefs: extractScopeRefs(path, options.root), programToken: null };
     }
     case "fetch": {
       const url = readString(input, ["url", "uri"]);

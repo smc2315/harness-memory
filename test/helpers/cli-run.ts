@@ -84,11 +84,20 @@ export interface RunHmOptions extends Omit<RunCliOptions, "streams" | "seams"> {
 
 /** Runs the dispatcher in-process with `--root <project.root>` appended and the project's env. */
 export async function runHm(project: CliProject, argv: readonly string[], options: RunHmOptions = {}): Promise<HmResult> {
+  return runDispatcher(project, project.root, [...argv, "--root", project.root], options);
+}
+
+/** `runHm` without the forced `--root`, run from `cwd`. */
+export async function runHmAt(project: CliProject, cwd: string, argv: readonly string[], options: RunHmOptions = {}): Promise<HmResult> {
+  return runDispatcher(project, cwd, argv, options);
+}
+
+async function runDispatcher(project: CliProject, cwd: string, argv: readonly string[], options: RunHmOptions): Promise<HmResult> {
   let stdout = "";
   let stderr = "";
   const seams: CliSeams = { hookScript: project.hookScript, detectClaudeVersion: () => "2.1.172", provider: null, ...options.seams };
-  const code = await runCli([...argv, "--root", project.root], {
-    cwd: project.root,
+  const code = await runCli([...argv], {
+    cwd,
     env: project.env,
     isTTY: false,
     ...options,

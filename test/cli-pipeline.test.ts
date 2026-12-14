@@ -4,6 +4,7 @@
  */
 
 import { existsSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import type { ExtractDryRunReport } from "../src/cli/commands/extract";
@@ -29,6 +30,7 @@ import { CLI_NOW, clockOptions, readProject, seedProject } from "./helpers/cli-s
 import { assistantLine, loadLedgerFixture, promptLine, toolFailLine, toolOkLine, withOffsets } from "./helpers/ledger-fixture";
 import { autoMemory, humanMemory, insertEpisode } from "./helpers/memory-fixtures";
 import { factFixture, outputFixture } from "./helpers/replay-run";
+import { writeLinkedWorktree } from "./helpers/worktree-fixture";
 
 let project: CliProject;
 
@@ -335,6 +337,17 @@ describe("hm trace", () => {
   });
 });
 
+describe("hm trace: worktree label", () => {
+  test("a prompt line with ws shows it in text and in --json", async () => {
+    const file = ledgerFile(project.paths, "claude-code", SESSION_KEY);
+    appendLedgerLine(file, promptLine("run the tests", { turn_key: "t1", seq: 1, ws: "wt1" }));
+    const text = await runHm(project, ["trace", SESSION_KEY]);
+    expect(text.stdout).toContain("prompt [ws wt1]: run the tests");
+    const report = (await runHm(project, ["trace", SESSION_KEY, "--json"])).json<TraceReport>();
+    expect(report.lines[0]).toMatchObject({ kind: "prompt", ws: "wt1" });
+  });
+});
+
 describe("hm memory:why", () => {
   test("replays the before_tool decision over the snapshot and explains suppressions", async () => {
     let pitfallId = "";
@@ -384,6 +397,18 @@ describe("hm memory:why", () => {
     expect(confirm.decision.activated.map((item) => item.id)).toEqual([policyId]);
     const downgraded = (await runHm(project, ["memory:why", "--tool", "Edit", "--target", "pnpm-lock.yaml", "--permission-mode", "bypassPermissions", "--json"], clockOptions())).json<MemoryWhyReport>();
     expect(downgraded.decision).toMatchObject({ decision: "deny", enforcement: "soft_deny", downgraded: true, delivery: "before_downgraded" });
+
+    // a worktree path is evaluated as the main checkout's file (`runHm` passes `--root <project.root>`)
+    const wt = writeLinkedWorktree(project.root, `${project.root}-wt`);
+    try {
+      const fromWorktree = await runHm(project, ["memory:why", "--tool", "Edit", "--target", join(wt, "pnpm-lock.yaml"), "--json"], clockOptions(CLI_NOW, { cwd: wt }));
+      expect(fromWorktree.code).toBe(0);
+      const report = fromWorktree.json<MemoryWhyReport>();
+      expect(report.target).toMatchObject({ target: "pnpm-lock.yaml", scopeRefs: ["pnpm-lock.yaml"] });
+      expect(report.decision.decision).toBe("ask");
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
 
     const text = await runHm(project, ["memory:why", "--tool", "Bash", "--target", "npm test"], clockOptions());
     expect(text.stdout).toContain("decision: deny (soft_deny)");
@@ -545,6 +570,7 @@ describe("hm memory:why", () => {
     const file = ledgerFile(project.paths, "claude-code", SESSION_KEY);
     appendLedgerLine(file, promptLine("edit the store", { turn_key: "t9", seq: 1 }));
     appendLedgerLine(file, toolOkLine("src/db/store.ts", { seq: 2, turn_key: "t9", tool: "edit", host_tool: "Edit", shell_dialect: null, scope_refs: ["src/db/store.ts"] }));
+    appendLedgerLine(file, toolOkLine("cat src/other.ts", { seq: 3, turn_key: "t9", agent_id: "a1", scope_refs: ["src/other.ts"] }));
     writeSessionState(stateFile(project.paths, "claude-code", SESSION_KEY), { ...createSessionState("claude-code", SESSION_ID, SESSION_KEY, CLI_NOW), turn_key: "t9", turn_start_offset: 0 });
     const withSession = (await runHm(project, ["memory:why", "--prompt", "finally blocks", "--session", SESSION_KEY, "--json"], clockOptions())).json<MemoryWhyPromptReport>();
     expect(withSession.tail).toEqual({ session: `claude-code-${SESSION_KEY}`, last_scope_ref: "src/db/store.ts" });

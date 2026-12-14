@@ -9,6 +9,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { DB_FILE_NAME, findProjectRoot, HARNESS_DIR_NAME, resolvePaths, type HarnessPaths } from "../../core/paths";
+import { readGitPointer, resolveWorkspace, workspaceLabel, type Workspace } from "../../core/workspace";
 
 export const PACKAGE_NAME = "harness-memory";
 export const HOOK_SCRIPT_NAME = "hook.js";
@@ -23,29 +24,61 @@ export interface CliPathOptions {
   db?: string | null;
 }
 
+export interface CliResolution {
+  paths: HarnessPaths;
+  /** Resolved from the cwd, also when --root / --db name the root (D12). */
+  workspace: Workspace;
+  /** True when --root, or a --db inside a `.harness-memory` directory, named the root. */
+  literal: boolean;
+}
+
 /**
- * `--db <x>/.harness-memory/memory.sqlite` → project `<x>`; any other `--db` keeps the discovered
- * project but points `db` / `.prev` / `.bak-v<N>` at the given file. Without `--db`/`--root` the project
- * is the nearest ancestor with `.harness-memory/`, else with `.git/`, else `cwd` (spec §3.4).
+ * `--root <dir>` and `--db <x>/.harness-memory/memory.sqlite` name the root literally (`<dir>`, `<x>`). Without
+ * them the root is the store of the repository the cwd belongs to (rc.5 §3: a linked worktree uses the main
+ * checkout's store), else, with no store anywhere, the main checkout of a linked worktree, else today's discovery
+ * (nearest `.harness-memory/`, then `.git`, then cwd; spec §3.4). Any other `--db` keeps that root and points
+ * `db` / `.prev` / `.bak-v<N>` at the given file. The workspace always describes the cwd.
  */
-export function resolveCliPaths(options: CliPathOptions): HarnessPaths {
+export function resolveCliWorkspace(options: CliPathOptions): CliResolution {
+  const workspace = resolveWorkspace(options.cwd);
   const dbOverride = options.db === undefined || options.db === null || options.db.length === 0 ? null : resolve(options.cwd, options.db);
   let root: string;
+  let literal = true;
   if (options.root !== undefined && options.root !== null && options.root.length > 0) {
     root = resolve(options.cwd, options.root);
   } else if (dbOverride !== null && basename(dirname(dbOverride)) === HARNESS_DIR_NAME) {
     root = dirname(dirname(dbOverride));
   } else {
-    root = findProjectRoot(options.cwd);
+    literal = false;
+    root = workspace.store ?? (workspace.origin === "none" && workspace.main !== null ? workspace.main : findProjectRoot(options.cwd));
   }
   const paths = resolvePaths(root);
-  if (dbOverride === null || dbOverride === paths.db) return paths;
+  if (dbOverride === null || dbOverride === paths.db) return { paths, workspace, literal };
   return {
-    ...paths,
-    db: dbOverride,
-    dbPrev: `${dbOverride}.prev`,
-    dbBackup: (userVersion: number) => `${dbOverride}.bak-v${userVersion}`,
+    paths: {
+      ...paths,
+      db: dbOverride,
+      dbPrev: `${dbOverride}.prev`,
+      dbBackup: (userVersion: number) => `${dbOverride}.bak-v${userVersion}`,
+    },
+    workspace,
+    literal,
   };
+}
+
+/** The project paths alone (see `resolveCliWorkspace`). */
+export function resolveCliPaths(options: CliPathOptions): HarnessPaths {
+  return resolveCliWorkspace(options).paths;
+}
+
+/**
+ * The one stderr line a command run from a linked worktree prints (rc.5 §3): `workspace <label> (worktree of
+ * <main>)`, or `workspace <label> (linked worktree without a main checkout)`; null outside a linked worktree.
+ */
+export function workspaceNotice(workspace: Workspace): string | null {
+  const label = workspaceLabel(workspace);
+  if (label === null) return null;
+  return workspace.main === null ? `workspace ${label} (linked worktree without a main checkout)` : `workspace ${label} (worktree of ${workspace.main})`;
 }
 
 function selfDirectory(): string {
@@ -187,32 +220,15 @@ export function gitDirectory(root: string): GitDirInfo | null {
 }
 
 /**
- * Follows a `.git` pointer file (`gitdir: <path>`, what git writes for a linked worktree or a submodule)
+ * Follows the `<root>/.git` pointer file (`gitdir: <path>`, what git writes for a linked worktree or a submodule)
  * to the directory whose `info/exclude` git reads for that work tree: the gitdir's `commondir` when it
  * names one (a worktree shares `info/` with its repository), else the gitdir itself (a submodule). Null
- * when the file is not a pointer or the directory it names does not exist.
+ * when the file is not a pointer or the directory it names does not exist. The parsing is `readGitPointer`'s
+ * (src/core/workspace).
  */
-export function resolveGitDirPointer(root: string, pointerFile: string): string | null {
-  let content: string;
-  try {
-    content = readFileSync(pointerFile, "utf8");
-  } catch {
-    return null;
-  }
-  const match = content.match(/^gitdir:[ \t]*(.+?)[ \t]*$/m);
-  if (match === null) return null;
-  const gitDir = resolve(root, match[1]!);
-  if (!existsSync(gitDir)) return null;
-  try {
-    const common = readFileSync(join(gitDir, "commondir"), "utf8").trim();
-    if (common.length > 0) {
-      const commonDir = resolve(gitDir, common);
-      if (existsSync(commonDir)) return commonDir;
-    }
-  } catch {
-    // no commondir file: the gitdir is the repository itself (submodule) and holds info/ directly
-  }
-  return gitDir;
+export function resolveGitDirPointer(root: string): string | null {
+  const pointer = readGitPointer(root);
+  return pointer === null ? null : (pointer.commonDir ?? pointer.gitDir);
 }
 
 /**
@@ -223,7 +239,7 @@ export function resolveGitDirPointer(root: string, pointerFile: string): string 
 export function gitExcludeFile(root: string): string | null {
   const info = gitDirectory(root);
   if (info === null) return null;
-  const gitDir = info.isFile ? resolveGitDirPointer(root, info.path) : info.path;
+  const gitDir = info.isFile ? resolveGitDirPointer(root) : info.path;
   return gitDir === null ? null : join(gitDir, "info", "exclude");
 }
 

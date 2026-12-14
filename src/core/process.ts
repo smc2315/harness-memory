@@ -12,7 +12,8 @@ import { delimiter, join } from "node:path";
  * CLAUDE_CODE_EXECPATH and the other host markers, CODEX* — is dropped. The exception is the extraction CLI's own
  * auth and routing (config dir, headless OAuth token, Bedrock / Vertex switches with their cloud credentials, corporate
  * CA bundles): a `claude` that works in the terminal must work for the worker, or the probe says `not_logged_in` to
- * someone who is logged in.
+ * someone who is logged in. The one host variable that does reach the detached worker is the session's own Claude binary
+ * (CLAUDE_CODE_EXECPATH), and only under the product's name, HARNESS_MEMORY_CLAUDE_BIN: see `workerEnv`.
  */
 const ENV_ALLOWLIST = new Set<string>([
   "PATH",
@@ -88,6 +89,20 @@ export function providerEnv(extra: Record<string, string> = {}): Record<string, 
   }
   env.HARNESS_MEMORY_DISABLE = "1";
   return { ...env, ...extra };
+}
+
+/**
+ * Env for the detached worker: providerEnv() plus HARNESS_MEMORY_CLAUDE_BIN taken from the session's
+ * CLAUDE_CODE_EXECPATH when the former is unset or empty and the latter is not (no existence check:
+ * resolveClaudeBinary ignores a path that does not exist).
+ */
+export function workerEnv(): Record<string, string> {
+  const env = providerEnv();
+  const own = process.env.HARNESS_MEMORY_CLAUDE_BIN;
+  const session = process.env.CLAUDE_CODE_EXECPATH;
+  if (own !== undefined && own !== "") env.HARNESS_MEMORY_CLAUDE_BIN = own;
+  else if (session !== undefined && session !== "") env.HARNESS_MEMORY_CLAUDE_BIN = session;
+  return env;
 }
 
 export interface SpawnDetachedOptions {

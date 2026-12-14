@@ -42,6 +42,7 @@ import {
 } from "../core/ledger-types";
 import { ledgerFile, notifyFile, sessionKey as computeSessionKey, stateFile, TARGET_USER_VERSION, type HarnessPaths } from "../core/paths";
 import { detectPermissionGrant } from "../core/signals";
+import { buildPathContext, workspaceLabel, type Workspace } from "../core/workspace";
 import type { CloseReason, Delivery, Enforcement, HookDecision, HookEvent, Host } from "../core/vocabulary";
 import { buildEpisodeDescriptor, isEligibleForExtraction } from "../dream/episode";
 import {
@@ -66,6 +67,7 @@ import {
   listStateFiles,
   queueHasFiles,
   readSessionState,
+  sessionMoved,
   writeQueueFile,
   writeSessionState,
 } from "./session-state";
@@ -80,6 +82,10 @@ export interface HookRuntime {
   spawnWorker: SpawnWorkerFn | null;
   /** Dense retrieval through the embedding helper; null = lexical only. */
   dense: DenseClient | null;
+  /** The resolved workspace of this call (null: unresolved, today's behaviour). */
+  workspace: Workspace | null;
+  /** Test seam: called with the state file right before the idle sweep re-checks and writes (null in production). */
+  beforeIdleClose: ((stateFile: string) => void) | null;
 }
 
 export interface HookResult {
@@ -112,7 +118,7 @@ const NOTIFY_MAX_CHARS = 1_000;
 export function createRuntime(
   paths: HarnessPaths,
   config: HarnessConfig,
-  options: { clock?: () => string; spawnWorker?: SpawnWorkerFn | null; dense?: DenseClient | null } = {}
+  options: { clock?: () => string; spawnWorker?: SpawnWorkerFn | null; dense?: DenseClient | null; workspace?: Workspace | null; beforeIdleClose?: (stateFile: string) => void } = {}
 ): HookRuntime {
   const useHelper = config.before_model.dense === "helper" && config.embeddings.enabled;
   return {
@@ -121,6 +127,8 @@ export function createRuntime(
     clock: options.clock ?? (() => new Date().toISOString()),
     spawnWorker: options.spawnWorker === undefined ? defaultSpawnWorker : options.spawnWorker,
     dense: options.dense === undefined ? (useHelper ? createDenseClient(paths, { timeoutMs: config.before_model.dense_timeout_ms }) : null) : options.dense,
+    workspace: options.workspace ?? null,
+    beforeIdleClose: options.beforeIdleClose ?? null,
   };
 }
 
@@ -238,6 +246,8 @@ interface CloseSegmentParams {
   now: string;
   /** End of the segment; defaults to the current ledger size. */
   eof?: number;
+  /** Called after the descriptor is built, before anything is written; false → nothing is written, null is returned. */
+  guard?: () => boolean;
 }
 
 interface ClosedSegment {
@@ -283,6 +293,7 @@ function closeSegment(params: CloseSegmentParams): ClosedSegment | null {
     correctionFor: state.correction_for ?? null,
     contextLines,
   });
+  if (params.guard !== undefined && !params.guard()) return null;
   const file = writeQueueFile(params.paths, descriptor);
   const nextState: SessionState = {
     ...state,
@@ -431,6 +442,10 @@ function sweepIdleTurns(ctx: SessionContext, runtime: HookRuntime): number {
         closeReason: "idle",
         now: ctx.now,
         eof: size,
+        guard: () => {
+          runtime.beforeIdleClose?.(file);
+          return !sessionMoved(file, ledger, state, size);
+        },
       });
       if (result === null) continue;
       const marker: MarkerLine = { kind: "marker", ts: ctx.now, seq: makeSeq(ctx.nowMs), turn_key: state.turn_key, marker: "idle_close" };
@@ -537,12 +552,13 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
   // Correction / remember flags from the previous turn's tail and the prompt text.
   const tail = readLedgerTailLines(ctx.ledger, LEDGER_LIMITS.tail_read_bytes);
   const prevTurnLines = tail.lines.filter((line) => line.offset >= prevStart && line.offset < offset);
-  const correction = detectCorrection({ prevTurnLines, text });
+  const correction = detectCorrection({ prevTurnLines, text, agentId: ctx.agentId });
   const remember: 0 | 1 = detectRemember(text) ? 1 : 0;
   const grant: 0 | 1 = detectPermissionGrant(text) ? 1 : 0;
 
   // (3) prompt line.
   const turnKey = input.prompt_id !== null && input.prompt_id !== state?.turn_key ? input.prompt_id : `p:${ctx.sessionKey}:${offset}`;
+  const label = workspaceLabel(runtime.workspace);
   const promptLine: PromptLine = {
     kind: "prompt",
     ...lineBase(ctx, turnKey),
@@ -551,6 +567,7 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
     remember,
     grant,
     ...(input.prompt_id !== null ? { prompt_id: input.prompt_id } : {}),
+    ...(label !== null ? { ws: label } : {}),
   };
   appendLedgerLine(ctx.ledger, promptLine);
 
@@ -581,7 +598,7 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
     // A′ recall layer: past-episode summaries (recall.v1.json) as plain context after the memory items; UserPromptSubmit only.
     const recall = runtime.config.recall.enabled ? await readRecallSnapshot(runtime.paths) : null;
     const useDense = runtime.config.before_model.dense === "helper" && runtime.config.embeddings.enabled;
-    const lastScopeRef = deriveTailState(tail.lines, { turnStartOffset: offset }).lastScopeRef;
+    const lastScopeRef = deriveTailState(tail.lines, { turnStartOffset: offset, agentId: ctx.agentId }).lastScopeRef;
     const activation = await activateBeforeModel({
       loaded,
       lexical,
@@ -615,8 +632,13 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
   return result;
 }
 
+/** Targets and refs are derived over the repository's checkouts (0.6.0-rc.5 §2.3): a worktree path is the main checkout's. */
 function pickedTarget(tool: NormalizedToolCall, runtime: HookRuntime): PickedTarget {
-  return pickTarget(tool.canonical, tool.input, { dialect: tool.shell_dialect, root: runtime.paths.root });
+  const root =
+    runtime.workspace === null
+      ? runtime.paths.root
+      : buildPathContext(runtime.paths.root, runtime.workspace, { stateDir: runtime.paths.stateDir, nowMs: Date.parse(runtime.clock()) });
+  return pickTarget(tool.canonical, tool.input, { dialect: tool.shell_dialect, root });
 }
 
 async function handlePreTool(input: NormalizedHookInput, runtime: HookRuntime): Promise<HookResult> {
@@ -634,7 +656,7 @@ async function handlePreTool(input: NormalizedHookInput, runtime: HookRuntime): 
   result.detail.stale = loaded.stale;
 
   const tail = readLedgerTailLines(ctx.ledger, LEDGER_LIMITS.tail_read_bytes);
-  const tailState = deriveTailState(tail.lines, { turnStartOffset: ctx.state?.turn_start_offset ?? 0 });
+  const tailState = deriveTailState(tail.lines, { turnStartOffset: ctx.state?.turn_start_offset ?? 0, agentId: ctx.agentId });
   const picked = pickedTarget(tool, runtime);
   const decision = decideBeforeTool({
     loaded,
@@ -723,7 +745,7 @@ async function handlePostTool(event: "post-tool" | "post-tool-failure", input: N
     result.status = "skipped:duplicate";
     return result;
   }
-  const tailState = deriveTailState(tail.lines, { turnStartOffset: ctx.state?.turn_start_offset ?? 0 });
+  const tailState = deriveTailState(tail.lines, { turnStartOffset: ctx.state?.turn_start_offset ?? 0, agentId: ctx.agentId });
   const picked = pickedTarget(tool, runtime);
   const output = renderToolOutput(tool.response);
   const base = {

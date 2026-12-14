@@ -7,6 +7,7 @@ export * from "./snapshot-types";
 export * from "./hook-types";
 export * from "./config";
 export * from "./paths";
+export * from "./workspace";
 export * from "./ids";
 export * from "./errors";
 export * from "./process";

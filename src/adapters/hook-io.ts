@@ -96,7 +96,7 @@ export interface AppendHookLogOptions {
   now?: string;
 }
 
-/** `2026-11-08T10:00:00.000Z pre-tool tool=bash gen=42 activated=1 suppressed=17 decision=deny delivery=before enforcement=soft_deny dur=63ms ok` */
+/** `2026-11-08T10:00:00.000Z pre-tool tool=bash gen=42 activated=1 suppressed=17 decision=deny delivery=before enforcement=soft_deny dur=63ms ws=- ok` */
 export function formatHookLogLine(summary: HookRunSummary, now: string): string {
   const parts = [
     now,
@@ -109,6 +109,7 @@ export function formatHookLogLine(summary: HookRunSummary, now: string): string 
     `delivery=${summary.delivery}`,
     `enforcement=${summary.enforcement ?? "-"}`,
     `dur=${Math.round(summary.duration_ms)}ms`,
+    `ws=${summary.ws ?? "-"}`,
     summary.status,
   ];
   return parts.join(" ");

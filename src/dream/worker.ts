@@ -99,6 +99,12 @@ export interface WorkerOptions {
   workerLockWaitMs?: number;
   embed?: EmbedFn | null;
   pid?: number;
+  /**
+   * Called once, in round 0, while worker.lock is held and before the command runs (`hm import` writes its
+   * descriptor file and requeues parked episodes here, so a busy lock leaves nothing to undo). A throw is that
+   * round's error.
+   */
+  onLocked?: () => Promise<void> | void;
 }
 
 export interface ProcessedEpisode {
@@ -499,7 +505,8 @@ export function leaseSession(
     return { ...result, op: { id: null, kind: "extract:lease", noop: true, wrote } };
   }
 
-  const cached = provider.name === "replay" ? null : readProbeCache(db, now);
+  const fresh = provider.name === "replay" ? null : readProbeCache(db, now);
+  const cached = fresh?.result === "missing" ? null : fresh; // "missing" is a fact about another environment
   result.probeCache = cached;
   if (cached !== null && cached.result !== "ok") {
     if (dueTotal > 0) result.waiting = { count: dueTotal, reason: cached.result };
@@ -1239,6 +1246,7 @@ export async function runWorker(options: WorkerOptions): Promise<WorkerResult> {
         await extractLoop(loopCtx);
         await embedNewRows(loopCtx);
       } else {
+        await options.onLocked?.();
         switch (options.command) {
           case "reindex": {
             const write = await options.store.rebuildSnapshot(options.dbLockWaitMs ?? DB_LOCK_WAIT_MS);

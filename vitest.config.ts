@@ -13,6 +13,8 @@ export default defineConfig({
       "test/tmp-debug.test.ts",
       // spawned-hook latency measurement: runs alone via vitest.latency.config.ts (npm run test:latency)
       "test/eval-latency.test.ts",
+      // in-process stale-cache worktree median: also runs alone via vitest.latency.config.ts
+      "test/worktree-latency.test.ts",
     ],
   },
 });

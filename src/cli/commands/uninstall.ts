@@ -16,6 +16,7 @@ import { readPidFile } from "../lib/diagnostics";
 import { readManifest, type InstallManifest } from "../lib/manifest";
 import { GIT_EXCLUDE_LINE, projectSettingsFile, stateGitignoreFile, userSettingsFile } from "../lib/paths";
 import { readSettingsFile, SettingsParseError, stripHarnessHooks, writeSettingsFile } from "../lib/settings";
+import { EXIT_USAGE } from "../lib/store";
 
 export const uninstallOptions: OptionSpecs = {
   purge: { type: "boolean", description: "Also delete .harness-memory/ (keeps memory.sqlite.bak-v<N> backups)" },
@@ -141,6 +142,15 @@ export function renderUninstallReport(report: UninstallReport): string[] {
 }
 
 export async function runUninstall(ctx: CommandContext): Promise<number> {
+  // rc.5 §3 (D15): from a linked worktree "this project" is ambiguous (the repository's install, or a store local to the
+  // worktree), so the root must be named.
+  const { worktree, main } = ctx.workspace;
+  if (!ctx.literalRoot && worktree !== null && main !== null) {
+    ctx.out.error("hm uninstall needs --root in a linked worktree");
+    ctx.out.note(`hm uninstall --root ${main}    (the repository's install: affects every checkout)`);
+    ctx.out.note(`hm uninstall --root ${worktree}    (a store local to this worktree)`);
+    return EXIT_USAGE;
+  }
   const purge = flagBoolean(ctx.args, "purge");
   const manifest: InstallManifest | null = readManifest(ctx.paths.manifest);
   const warnings: string[] = [];

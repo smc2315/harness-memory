@@ -20,10 +20,10 @@ export function openStore(ctx: CommandContext): Store {
   return createCliStore({ paths: ctx.paths, config: ctx.config, clock: ctx.clock, stderr: ctx.stderr });
 }
 
-/** Mutating commands refuse to conjure a database: install / db:migrate create it on purpose. */
+/** Commands that write refuse to conjure a database: only `hm install` creates one. */
 export function requireDatabase(ctx: CommandContext): void {
   if (!existsSync(ctx.paths.db)) {
-    throw new CliInputError(`no database at ${ctx.paths.db}`, { hint: "run `hm install --host claude` (or `hm db:migrate`) first" });
+    throw new CliInputError(`no database at ${ctx.paths.db}`, { hint: "run `hm install --host claude` first" });
   }
 }
 

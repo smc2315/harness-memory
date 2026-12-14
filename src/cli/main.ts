@@ -8,10 +8,11 @@ import { createInterface } from "node:readline";
 
 import { loadConfig } from "../core/config";
 import { EXIT_CODES } from "../core/errors";
+import { workspaceLabel } from "../core/workspace";
 import type { CliSeams, CommandContext } from "./context";
 import { flagBoolean, flagString, GLOBAL_OPTIONS, parseArgs, renderOptionsHelp, type OptionSpecs } from "./lib/args";
 import { Printer, processStreams, type CliStreams } from "./lib/output";
-import { findPackageRoot, readPackageVersion, resolveCliPaths, stableExecPath } from "./lib/paths";
+import { findPackageRoot, readPackageVersion, resolveCliWorkspace, stableExecPath, workspaceNotice } from "./lib/paths";
 import { describeFailure, EXIT_USAGE } from "./lib/store";
 import { COMMAND_GROUP_TITLES, COMMANDS, findCommand, type CommandDefinition, type CommandGroup } from "./registry";
 
@@ -137,13 +138,14 @@ export async function runCli(argv: readonly string[], options: RunCliOptions = {
 
   const printer = new Printer(streams, json);
   const isTTY = options.isTTY ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
-  let paths;
+  let resolution;
   try {
-    paths = resolveCliPaths({ cwd, root: flagString(args, "root"), db: flagString(args, "db") });
+    resolution = resolveCliWorkspace({ cwd, root: flagString(args, "root"), db: flagString(args, "db") });
   } catch (error) {
     printer.error(describeFailure(error, debug).message);
     return EXIT_CODES.error;
   }
+  const { paths, workspace } = resolution;
   const clock = options.clock ?? (() => new Date().toISOString());
   const seams = options.seams ?? {};
   const ctx: CommandContext = {
@@ -162,11 +164,20 @@ export async function runCli(argv: readonly string[], options: RunCliOptions = {
     nowMs: seams.nowMs ?? (() => Date.now()),
     seams,
     paths,
+    workspace,
+    literalRoot: resolution.literal,
     config: loadConfig(paths.config),
     packageRoot,
     version,
     debug,
   };
+
+  // rc.5 §3 (D12): from a linked worktree every command says which checkout it ran in, keyed off the cwd.
+  const notice = workspaceNotice(workspace);
+  if (notice !== null) {
+    printer.note(notice);
+    printer.setJsonFields({ workspace: { name: workspaceLabel(workspace), worktree: workspace.worktree, main: workspace.main, origin: workspace.origin } });
+  }
 
   try {
     return await command.run(ctx);
