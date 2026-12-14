@@ -5,10 +5,10 @@
  * `src/core`, and nothing in it throws: every file-system error counts as "absent".
  */
 
-import { readFileSync, statSync, type Stats } from "node:fs";
+import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
-import { nearestStore } from "./paths";
+import { nearestStore, pathKey, realPath, worktreeCacheFile } from "./paths";
 
 /**
  * How the store was found (§1.2): `direct` the nearest store above cwd (no linked worktree, or one without a
@@ -165,4 +165,184 @@ export function workspaceLabel(workspace: Workspace | null): string | null {
   if (workspace === null || workspace.worktree === null) return null;
   const label = Array.from(basename(workspace.worktree).replace(/[\s=]/gu, "_")).slice(0, WORKSPACE_LABEL_MAX).join("");
   return label === "" || label === "-" ? "_" : label;
+}
+
+/** A cached worktree list is served for at most this long (§2.2). */
+export const WORKTREE_CACHE_MS = 10 * 60 * 1000;
+/** At most this many `<common dir>/worktrees/*` entries are read. */
+export const WORKTREE_LIST_LIMIT = 256;
+
+/** A linked worktree's root as git lists it and as the file system resolves it; forward slashes, no trailing slash. */
+export interface WorktreeRoot {
+  root: string;
+  real: string;
+}
+
+/** Forward slashes and no trailing slash (a file-system root keeps its own). */
+function slash(path: string): string {
+  let out = path.split("\\").join("/");
+  while (out.length > 1 && out.endsWith("/") && !/^[A-Za-z]:\/$/.test(out)) out = out.slice(0, -1);
+  return out;
+}
+
+/**
+ * The linked worktrees of the repository whose common git directory is `commonDir` (§2.1), read from
+ * `<commonDir>/worktrees/*\/gitdir`. An entry is kept only when its worktree still has a `.git` pointer back to
+ * that very entry (a removed worktree, or a directory reused by a newer entry, is dropped). Never throws.
+ */
+export function listLinkedWorktrees(commonDir: string, limit: number = WORKTREE_LIST_LIMIT): WorktreeRoot[] {
+  const listDir = join(commonDir, "worktrees");
+  let names: string[];
+  try {
+    names = readdirSync(listDir).sort().slice(0, Math.max(0, limit));
+  } catch {
+    return [];
+  }
+  const result: WorktreeRoot[] = [];
+  for (const name of names) {
+    const entry = join(listDir, name);
+    const text = readText(join(entry, "gitdir"))?.replace(/^\uFEFF/, "").trim() ?? "";
+    if (text.length === 0) continue;
+    const gitFile = resolve(entry, text);
+    if (basename(gitFile) !== ".git") continue;
+    const worktree = dirname(gitFile);
+    const pointer = readGitPointer(worktree);
+    if (pointer === null || pathKey(pointer.gitDir) !== pathKey(entry)) continue;
+    result.push({ root: slash(worktree), real: slash(realPath(worktree)) });
+  }
+  return result;
+}
+
+interface WorktreeCache {
+  v: 1;
+  common_dir: string;
+  mtime_ms: number;
+  built_at_ms: number;
+  worktrees: WorktreeRoot[];
+}
+
+function isWorktreeRoot(value: unknown): value is WorktreeRoot {
+  if (typeof value !== "object" || value === null) return false;
+  const { root, real } = value as Record<string, unknown>;
+  return typeof root === "string" && root.length > 0 && typeof real === "string" && real.length > 0;
+}
+
+function readWorktreeCache(file: string, commonDir: string, mtimeMs: number, nowMs: number): WorktreeRoot[] | null {
+  const text = readText(file);
+  if (text === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const cache = parsed as Partial<Record<keyof WorktreeCache, unknown>>;
+  if (cache.v !== 1 || typeof cache.common_dir !== "string" || pathKey(cache.common_dir) !== pathKey(commonDir)) return null;
+  if (cache.mtime_ms !== mtimeMs || typeof cache.built_at_ms !== "number") return null;
+  const age = nowMs - cache.built_at_ms;
+  if (!(age >= 0 && age < WORKTREE_CACHE_MS)) return null;
+  const list = cache.worktrees;
+  if (!Array.isArray(list) || list.length > WORKTREE_LIST_LIMIT || !list.every(isWorktreeRoot)) return null;
+  return list.map(({ root, real }) => ({ root, real }));
+}
+
+/** Best effort: `<file>.tmp-<pid>` then rename, so a reader never sees a partial file; any error is swallowed. */
+function writeWorktreeCache(file: string, cache: WorktreeCache): void {
+  const tmp = `${file}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(cache)}\n`);
+    renameSync(tmp, file);
+  } catch {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // nothing more to do; `cleanOrphanTmp` sweeps `.tmp-<pid>` leftovers
+    }
+  }
+}
+
+/**
+ * The worktree list through its cache `<stateDir>/worktrees-<hash>.json` (§2.2): served while it names this
+ * common directory, the `worktrees` directory's mtime is unchanged and it is under 10 minutes old; otherwise
+ * listed again and written back. No `worktrees` directory: `[]`, and no cache is read or written. Never throws.
+ */
+export function loadWorktrees(stateDir: string, commonDir: string, nowMs: number): WorktreeRoot[] {
+  const stat = statOf(join(commonDir, "worktrees"));
+  if (stat === undefined || !stat.isDirectory()) return [];
+  const file = worktreeCacheFile(stateDir, commonDir);
+  const cached = readWorktreeCache(file, commonDir, stat.mtimeMs, nowMs);
+  if (cached !== null) return cached;
+  const worktrees = listLinkedWorktrees(commonDir);
+  writeWorktreeCache(file, { v: 1, common_dir: commonDir, mtime_ms: stat.mtimeMs, built_at_ms: nowMs, worktrees });
+  return worktrees;
+}
+
+export interface PathRewrite {
+  from: string;
+  to: string;
+}
+
+/** `root` and every `from` / `to` use forward slashes without a trailing slash; `rewrites` is sorted longest `from` first. */
+export interface PathContext {
+  root: string;
+  rewrites: readonly PathRewrite[];
+}
+
+/** Comparison key of a slashed path: case-insensitive only with a drive letter. */
+function prefixKey(path: string): string {
+  return /^[A-Za-z]:/.test(path) ? path.toLowerCase() : path;
+}
+
+/** True when `path` is `prefix` or below it. */
+function isUnder(path: string, prefix: string): boolean {
+  const p = prefixKey(path);
+  const q = prefixKey(prefix);
+  return p === q || p.startsWith(q.endsWith("/") ? q : `${q}/`);
+}
+
+/**
+ * The prefix table that turns a path under any checkout of the store's repository into the main checkout's
+ * path in the store root's spelling (§2.1, §2.2). Empty for a session without a repository worktree list
+ * (fork, nested, outside, none, bare layouts, a directory outside any repository). A worktree root that is or
+ * contains the store root is never rewritten. With `stateDir` the list comes through its cache. Never throws.
+ */
+export function buildPathContext(
+  storeRoot: string,
+  workspace: Workspace,
+  options: { stateDir?: string | null; nowMs?: number } = {},
+): PathContext {
+  const S = slash(resolve(storeRoot));
+  const repo = repositoryOf(workspace);
+  if (repo === null) return { root: S, rewrites: [] };
+  const stateDir = options.stateDir ?? null;
+  const nowMs = options.nowMs ?? Date.now();
+
+  const rS = slash(realPath(storeRoot));
+  const M = slash(resolve(repo.main));
+  const rM = slash(realPath(repo.main));
+  const listed = stateDir === null ? listLinkedWorktrees(repo.commonDir) : loadWorktrees(stateDir, repo.commonDir, nowMs);
+  const candidates = listed.flatMap((w) => [w.root, w.real]);
+  if (workspace.worktree !== null) candidates.push(slash(resolve(workspace.worktree)), slash(realPath(workspace.worktree)));
+  const roots = candidates.filter((r) => !isUnder(S, r) && !isUnder(rS, r));
+
+  const mainTo = isUnder(rM, rS) ? S + rM.slice(rS.length) : rM;
+  const suffix = prefixKey(rS) !== prefixKey(rM) && isUnder(rS, rM) ? rS.slice(rM.length) : null;
+
+  const entries: PathRewrite[] = [];
+  for (const r of [...roots, M, rM]) {
+    if (suffix !== null) entries.push({ from: r + suffix, to: S });
+    entries.push({ from: r, to: mainTo });
+  }
+  entries.push({ from: rS, to: S });
+
+  const seen = new Set<string>();
+  const rewrites = entries.filter((entry) => {
+    const key = prefixKey(entry.from);
+    if (key === prefixKey(entry.to) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  rewrites.sort((x, y) => y.from.length - x.from.length);
+  return { root: S, rewrites };
 }

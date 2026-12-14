@@ -242,6 +242,11 @@ export function stateFile(paths: HarnessPaths, host: string, key: string): strin
   return join(paths.stateDir, `${host}-${key}.json`);
 }
 
+/** The worktree list cache of the repository whose common git directory is `commonDir` (§2.2). */
+export function worktreeCacheFile(stateDir: string, commonDir: string): string {
+  return join(stateDir, `worktrees-${repoHash(commonDir)}.json`);
+}
+
 export function notifyFile(paths: HarnessPaths, host: string, key: string): string {
   return join(paths.stateDir, `${host}-${key}.notify.json`);
 }
