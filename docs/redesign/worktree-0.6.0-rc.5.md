@@ -409,6 +409,48 @@ and the doctor check are corrected and `--user` becomes the documented route. Re
 - Hook cost: Claude Code's path tools pass absolute paths, so most pre-tool and post-tool calls add one `stat` of
   `<C>/worktrees` and one small cache read; a stale cache adds one read per worktree and one write.
 
+### Measured after implementation (counts only)
+
+Measured on a local copy of the dogfood dump with the rc.4 and the rc.5 `pickTarget`; the script and the dump stay
+on the author's machine. The dump holds no ledger, so the only tool lines it can show are the ones rendered into
+`context_ref`: the last 12 tool lines of a corrected turn, each clipped to 500 characters. The store root and its
+22 sibling checkouts are the ones counted above; the rc.5 run maps every sibling onto the store root.
+
+| Count | rc.4 rule | rc.5 rule |
+|---|---|---|
+| Episodes in the dump | 1,376 | |
+| Episodes that carry the tool lines of the turn they correct | 160 | |
+| Tool lines visible that way (of which clipped) | 1,157 (816) | |
+| Lines that name a sibling checkout | 475 | |
+| of those, lines with at least one ref | 436 | 448 |
+| of those, lines whose refs change | | 86 |
+| Distinct refs on the lines that name a sibling checkout | 618 | 627 |
+| Distinct refs on all visible lines | 1,111 | 1,119 |
+| Refs that contain a checkout's directory name | 0 | 0 |
+| The 65 episodes whose context names a sibling checkout: a ref on such a line | 61 | 63 |
+| The 31 of them with no ref of their own: a ref on such a line | 28 | 30 |
+| The 58 turns those lines belong to: a ref on a visible line | 56 | 57 |
+| Path-tool lines visible / ref changed / with a space, parenthesis or bracket | 7 / 1 / 0 | |
+
+The effect on refs is small, well under the estimate above. 12 of the 475 lines gain their first ref and 2 of the
+31 episodes gain one, so fewer than half do. The 86 lines whose refs change are exactly the lines that carry an
+absolute path below a sibling checkout; each gains refs and none loses one.
+
+The input shape accounts for the rest. 389 of the 391 mentions of a bare sibling checkout are `cd <checkout>` in
+front of a command. The paths in such a command are relative, and rc.4 already recorded them as refs; they are
+right because every checkout has the same layout. The 27 lines that still have no ref are
+`cd <checkout> && <command without a path>` (14), `cd <checkout> && git …` (12) and one file command on the
+checkout root itself. The dump shows too few path-tool lines (7) to say anything about §2.4.
+
+Two corrections to the estimate. The 31 episodes are the ones that carry the context: the tool lines belong to the
+turn they correct, and their own tool lines are not in the dump, so "31 of them have none today" counted rows the
+change cannot reach. And 46 of the 58 corrected turns have no stored ref, although the visible lines of 56 of
+the 58 yield one under the rc.4 rule. The episode descriptor leaves out sub-agent lines while the context keeps
+them, which would explain it; the dump cannot confirm it.
+
+What the dump cannot measure is the first bullet: sessions started inside a sibling worktree. That, not the refs
+of main-checkout sessions, is where rc.5 changes the outcome on this machine.
+
 ## 10. Files and ownership
 
 | Area | Files |
@@ -446,7 +488,10 @@ Tests:
   in the main checkout fires in the worktree and the reverse; the ledger lands in the repository's store; refs are
   equal.
 - A replay scenario with two sessions in two checkouts, and one with two agents and a blocking rule.
-- Latency: the existing gates, plus a pre-tool call with a stale cache in a repository with 25 worktrees.
+- Latency: the existing gates, plus a pre-tool call with a stale cache in a repository with 25 worktrees. As
+  built: `npm test` pins the number of file-system calls (constant with a fresh cache, a fixed number per
+  worktree with a stale one), and the wall-clock median runs alone in `npm run test:latency`, because inside the
+  parallel suite it measured 3 to 4 times its value alone (about 32 ms in-process on the build machine).
 
 Probes with a live session. They cannot be run on the build machine (no worktree sessions, Windows); they are a
 release checklist for the author and do not block the build:
