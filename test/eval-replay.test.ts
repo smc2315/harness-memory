@@ -5,13 +5,14 @@
  * are covered first so a scenario failure points at the pipeline, not at the harness.
  */
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 
 import type { ExtractionOutput } from "../src/core/extraction-types";
 import type { LedgerLine } from "../src/core/ledger-types";
 import { loadLedgerFixture, loadRecordedOutputs, materializeOutput, refResolver, resolveFixturesDir, translateRef, turnKeysOf, turnLines } from "../src/eval/replay/fixtures";
+import { ScenarioRun } from "../src/eval/replay/harness";
 import { compareLedgerLines, hostToolFor, projectLine, scriptTurn, toolInputFor } from "../src/eval/replay/ledger-script";
 import { checkExtractionEventIds } from "../src/eval/replay/preflight";
 import { runReplaySuite, runScenario, selectScenarios } from "../src/eval/replay/run";
@@ -35,8 +36,8 @@ describe("preflight: hooks ↔ prompt ↔ schema contracts", () => {
 });
 
 describe("replay fixtures", () => {
-  test("sixteen scenarios, each with a ledger fixture; recorded outputs parse and cite fixture seqs", () => {
-    expect(REPLAY_SCENARIOS.map((scenario) => scenario.id)).toEqual(["s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09", "s10", "s11", "s12", "s13", "s14", "s15", "s16"]);
+  test("eighteen scenarios, each with a ledger fixture; recorded outputs parse and cite fixture seqs", () => {
+    expect(REPLAY_SCENARIOS.map((scenario) => scenario.id)).toEqual(["s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09", "s10", "s11", "s12", "s13", "s14", "s15", "s16", "s17", "s18"]);
     const ledgers = readdirSync(FIXTURES).filter((name) => name.endsWith(".jsonl"));
     for (const id of REPLAY_SCENARIOS.map((scenario) => scenario.id)) {
       expect(ledgers.some((name) => name.startsWith(`${id}-`)), `ledger fixture for ${id}`).toBe(true);
@@ -136,7 +137,24 @@ describe("replay fixtures", () => {
     expect(selectScenarios(["s0"]).map((scenario) => scenario.id)).toEqual(["s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09"]);
     expect(selectScenarios(["budget"]).map((scenario) => scenario.id)).toEqual(["s12"]);
     expect(selectScenarios(["remember"]).map((scenario) => scenario.id)).toEqual(["s13"]);
-    expect(selectScenarios([]).length).toBe(16);
+    expect(selectScenarios([]).length).toBe(18);
+  });
+
+  test("addWorktree and useCheckout drive a session from another checkout", async () => {
+    const run = new ScenarioRun({ scenarioId: "harness", fixturesDir: FIXTURES });
+    let sibling = "";
+    try {
+      sibling = run.addWorktree("x", "sibling");
+      const nested = run.addWorktree("n", "nested");
+      expect(nested).toBe(join(run.root, ".claude", "worktrees", "n"));
+      expect(readFileSync(join(sibling, ".git"), "utf8")).toMatch(/^gitdir: /);
+      run.useCheckout("B", sibling);
+      const call = await run.preTool("B", { tool: "Edit", path: "src/a.ts", agentId: "ag1" });
+      expect(call.stdin).toMatchObject({ cwd: sibling, agent_id: "ag1", tool_input: { file_path: join(sibling, "src", "a.ts") } });
+    } finally {
+      run.cleanup();
+    }
+    expect(existsSync(sibling)).toBe(false); // a sibling worktree lives outside run.root: cleanup removes it too
   });
 });
 

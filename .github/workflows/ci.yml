@@ -96,7 +96,7 @@ jobs:
           HM_PROMPT_LATENCY_BUDGET_MS: "160"
         run: npm test -- --testTimeout=20000
 
-      # --verbose prints every check (350 at HEAD), not only the failed ones, so a red scenario can be read from
+      # --verbose prints every check (434 at HEAD), not only the failed ones, so a red scenario can be read from
       # the step log without re-running it locally with --keep.
       - name: hm eval:replay
         run: node dist/bin/harness-memory.js eval:replay --verbose
