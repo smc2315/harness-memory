@@ -570,6 +570,7 @@ describe("hm memory:why", () => {
     const file = ledgerFile(project.paths, "claude-code", SESSION_KEY);
     appendLedgerLine(file, promptLine("edit the store", { turn_key: "t9", seq: 1 }));
     appendLedgerLine(file, toolOkLine("src/db/store.ts", { seq: 2, turn_key: "t9", tool: "edit", host_tool: "Edit", shell_dialect: null, scope_refs: ["src/db/store.ts"] }));
+    appendLedgerLine(file, toolOkLine("cat src/other.ts", { seq: 3, turn_key: "t9", agent_id: "a1", scope_refs: ["src/other.ts"] }));
     writeSessionState(stateFile(project.paths, "claude-code", SESSION_KEY), { ...createSessionState("claude-code", SESSION_ID, SESSION_KEY, CLI_NOW), turn_key: "t9", turn_start_offset: 0 });
     const withSession = (await runHm(project, ["memory:why", "--prompt", "finally blocks", "--session", SESSION_KEY, "--json"], clockOptions())).json<MemoryWhyPromptReport>();
     expect(withSession.tail).toEqual({ session: `claude-code-${SESSION_KEY}`, last_scope_ref: "src/db/store.ts" });

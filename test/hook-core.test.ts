@@ -146,6 +146,18 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
   let fixture: HarnessFixture;
   let recording: RecordingRuntime;
 
+  const cooledPitfall = fixtureMemory({
+    id: "99999999-cooled-pitfall",
+    type: "pitfall",
+    authority: "auto",
+    enforcement: "advise",
+    knowledge_kind: "correction",
+    summary: "Rebase onto origin/main before opening the merge request",
+    details: "The branch protection rejects merge commits.",
+    signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git rebase" },
+    lifecycle_triggers: ["before_tool"],
+  });
+
   async function run(stdin: ClaudeCodeHookStdin): Promise<HookResult> {
     const input = normalize(stdin);
     return runHook(input.event, input, recording.runtime);
@@ -259,17 +271,6 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
   });
 
   test("advise cooldown (rc.4 §1.4): an auto advise row fires once per advise_repeat_hours per session — the repeat leaves no fired line and no fired entry, the row is delivered again after the window and once the fire has left the 256 KiB tail", async () => {
-    const cooledPitfall = fixtureMemory({
-      id: "99999999-cooled-pitfall",
-      type: "pitfall",
-      authority: "auto",
-      enforcement: "advise",
-      knowledge_kind: "correction",
-      summary: "Rebase onto origin/main before opening the merge request",
-      details: "The branch protection rejects merge commits.",
-      signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git rebase" },
-      lifecycle_triggers: ["before_tool"],
-    });
     const own = createHarnessFixture({ memories: [cooledPitfall, adviseWorkflow] });
     const FIVE_HOURS_LATER = new Date(Date.parse(FIXTURE_NOW) + 5 * 60 * 60 * 1000).toISOString(); // 2026-11-08T17:00:00.000Z
     const nowRuntime = recordingRuntime(own).runtime;
@@ -326,6 +327,61 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
     } finally {
       own.cleanup();
     }
+  });
+
+  test("a soft_deny blocks each agent once per turn (rc.5 §4.3)", async () => {
+    await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "run the tests", prompt_id: "p-1" }));
+    expect((await run(bashStdin(fixture, "npm test", { agent_id: "a1" }))).decision).toBe("deny");
+    const retry = await run(bashStdin(fixture, "npm test", { agent_id: "a1" }));
+    expect(retry.decision).toBe("none");
+    expect(retry.detail.suppressed).toEqual(expect.arrayContaining([expect.objectContaining({ id: seedPitfall.id, kind: "already_fired" })]));
+    expect((await run(bashStdin(fixture, "npm test", { agent_id: "a2" }))).decision).toBe("deny");
+    expect((await run(bashStdin(fixture, "npm test"))).decision).toBe("deny");
+    const fired = fixture.readLedger().filter((line): line is FiredLine => line.kind === "fired");
+    expect(fired.map((line) => line.agent_id)).toEqual(["a1", "a2", undefined]);
+  });
+
+  test("the advise cooldown is per agent", async () => {
+    // The repeat sits in a second turn, as in the cooldown test above, so that it meets the cooldown and not the once-per-turn rule.
+    const own = createHarnessFixture({ memories: [cooledPitfall, adviseWorkflow] });
+    const runtime = recordingRuntime(own).runtime;
+    const runOwn = async (stdin: ClaudeCodeHookStdin): Promise<HookResult> => { const input = normalize(stdin); return runHook(input.event, input, runtime); };
+    const rebase = (agentId?: string) => bashStdin(own, "git rebase origin/main", agentId === undefined ? {} : { agent_id: agentId });
+    try {
+      await runOwn(claudeStdin(own, "UserPromptSubmit", { prompt: "rebase the branch", prompt_id: "p-a1" }));
+      const first = await runOwn(rebase("a1"));
+      expect([first.enforcement, first.activated]).toEqual(["advise", [cooledPitfall.id]]);
+      await runOwn(claudeStdin(own, "Stop", { last_assistant_message: "Rebased.", stop_hook_active: false, prompt_id: "p-a1" }));
+
+      await runOwn(claudeStdin(own, "UserPromptSubmit", { prompt: "rebase again", prompt_id: "p-a2" }));
+      const repeat = await runOwn(rebase("a1"));
+      expect(repeat.activated).toEqual([]);
+      expect(repeat.detail.suppressed).toEqual(expect.arrayContaining([expect.objectContaining({ id: cooledPitfall.id, kind: "recently_fired" })]));
+      expect((await runOwn(rebase("a2"))).activated).toEqual([cooledPitfall.id]); // another agent: its own window
+      expect((await runOwn(rebase())).activated).toEqual([cooledPitfall.id]); // the main thread: its own window
+      const fired = own.readLedger().filter((line): line is FiredLine => line.kind === "fired");
+      expect(fired.map((line) => line.agent_id)).toEqual(["a1", "a2", undefined]);
+    } finally {
+      own.cleanup();
+    }
+  });
+
+  test("a background agent's trailing failure does not flag the next prompt as a correction", async () => {
+    await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "run the build", prompt_id: "p-20" }));
+    await run(claudeStdin(fixture, "PostToolUse", { tool_name: "Bash", tool_input: { command: "npm run lint" }, tool_use_id: "t-main", tool_response: "ok" }));
+    await run(claudeStdin(fixture, "PostToolUseFailure", { agent_id: "bg", tool_name: "Bash", tool_input: { command: "npm run build" }, tool_use_id: "t-bg", error: "Exit code 1" }));
+    await run(claudeStdin(fixture, "Stop", { last_assistant_message: "Lint passes.", prompt_id: "p-20" }));
+    const next = await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "now update the docs", prompt_id: "p-21" }));
+    expect(next.detail.correction).toBe(0);
+  });
+
+  test("an agent's success does not resolve the main thread's failure", async () => {
+    await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "run the build", prompt_id: "p-30" }));
+    await run(claudeStdin(fixture, "PostToolUseFailure", { tool_name: "Bash", tool_input: { command: "npm run build" }, tool_use_id: "t1", error: "Exit code 1" }));
+    await run(claudeStdin(fixture, "PostToolUse", { agent_id: "a1", tool_name: "Bash", tool_input: { command: "npm run build" }, tool_use_id: "t2", tool_response: "ok" }));
+    await run(claudeStdin(fixture, "PostToolUse", { tool_name: "Bash", tool_input: { command: "npm run build" }, tool_use_id: "t3", tool_response: "ok" }));
+    const ok = fixture.readLedger().filter((line): line is ToolOkLine => line.kind === "tool_ok");
+    expect(ok.map((line) => line.resolution_of)).toEqual([null, "bash|exit_1|pm build"]);
   });
 
   test("bypassPermissions downgrades confirm to soft_deny with delivery before_downgraded", async () => {

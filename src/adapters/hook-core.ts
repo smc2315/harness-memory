@@ -541,7 +541,7 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
   // Correction / remember flags from the previous turn's tail and the prompt text.
   const tail = readLedgerTailLines(ctx.ledger, LEDGER_LIMITS.tail_read_bytes);
   const prevTurnLines = tail.lines.filter((line) => line.offset >= prevStart && line.offset < offset);
-  const correction = detectCorrection({ prevTurnLines, text });
+  const correction = detectCorrection({ prevTurnLines, text, agentId: ctx.agentId });
   const remember: 0 | 1 = detectRemember(text) ? 1 : 0;
   const grant: 0 | 1 = detectPermissionGrant(text) ? 1 : 0;
 
@@ -587,7 +587,7 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
     // A′ recall layer: past-episode summaries (recall.v1.json) as plain context after the memory items; UserPromptSubmit only.
     const recall = runtime.config.recall.enabled ? await readRecallSnapshot(runtime.paths) : null;
     const useDense = runtime.config.before_model.dense === "helper" && runtime.config.embeddings.enabled;
-    const lastScopeRef = deriveTailState(tail.lines, { turnStartOffset: offset }).lastScopeRef;
+    const lastScopeRef = deriveTailState(tail.lines, { turnStartOffset: offset, agentId: ctx.agentId }).lastScopeRef;
     const activation = await activateBeforeModel({
       loaded,
       lexical,
@@ -645,7 +645,7 @@ async function handlePreTool(input: NormalizedHookInput, runtime: HookRuntime): 
   result.detail.stale = loaded.stale;
 
   const tail = readLedgerTailLines(ctx.ledger, LEDGER_LIMITS.tail_read_bytes);
-  const tailState = deriveTailState(tail.lines, { turnStartOffset: ctx.state?.turn_start_offset ?? 0 });
+  const tailState = deriveTailState(tail.lines, { turnStartOffset: ctx.state?.turn_start_offset ?? 0, agentId: ctx.agentId });
   const picked = pickedTarget(tool, runtime);
   const decision = decideBeforeTool({
     loaded,
@@ -734,7 +734,7 @@ async function handlePostTool(event: "post-tool" | "post-tool-failure", input: N
     result.status = "skipped:duplicate";
     return result;
   }
-  const tailState = deriveTailState(tail.lines, { turnStartOffset: ctx.state?.turn_start_offset ?? 0 });
+  const tailState = deriveTailState(tail.lines, { turnStartOffset: ctx.state?.turn_start_offset ?? 0, agentId: ctx.agentId });
   const picked = pickedTarget(tool, runtime);
   const output = renderToolOutput(tool.response);
   const base = {

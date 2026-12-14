@@ -22,6 +22,7 @@ import {
   readLedgerRangeLines,
   readLedgerTail,
   readLedgerTailLines,
+  sameAgent,
   serializeLine,
 } from "../src/dream/ledger";
 import {
@@ -187,7 +188,7 @@ describe("deriveTailState (§6.2 step 4)", () => {
   const secondTurnStart = lines[4]!.offset;
 
   test("fired keys come from the open turn only, pending failures and last scope ref from the whole tail", () => {
-    const state = deriveTailState(lines, { turnStartOffset: secondTurnStart });
+    const state = deriveTailState(lines, { turnStartOffset: secondTurnStart, agentId: null });
     expect([...state.firedKeys].sort()).toEqual(["mem-y|bash", "mem-z|bash"]);
     expect(state.lastScopeRef).toBe("src/a.ts");
     expect([...state.pendingFailures.keys()].sort()).toEqual(["bash|curl", "bash|pm test"]);
@@ -200,15 +201,15 @@ describe("deriveTailState (§6.2 step 4)", () => {
       promptLine("push it", { turn_key: "t2", seq: 1 }),
       firedLine([], { turn_key: "t2", seq: 2, tool: "bash", rule_codes: ["MANUAL_FORCE_PUSH"] }),
     ]);
-    const open = deriveTailState(manual, { turnStartOffset: 0 });
+    const open = deriveTailState(manual, { turnStartOffset: 0, agentId: null });
     expect([...open.firedKeys]).toEqual(["rule:MANUAL_FORCE_PUSH|bash"]);
-    const closed = deriveTailState(manual, { turnStartOffset: manual[1]!.offset + manual[1]!.length });
+    const closed = deriveTailState(manual, { turnStartOffset: manual[1]!.offset + manual[1]!.length, agentId: null });
     expect(closed.firedKeys.size).toBe(0);
   });
 
   test("an offset past the end means no open-turn lines", () => {
     const last = lines[lines.length - 1]!;
-    const state = deriveTailState(lines, { turnStartOffset: last.offset + last.length });
+    const state = deriveTailState(lines, { turnStartOffset: last.offset + last.length, agentId: null });
     expect(state.firedKeys.size).toBe(0);
     expect(state.openTurnHasLines).toBe(false);
   });
@@ -218,9 +219,9 @@ describe("deriveTailState (§6.2 step 4)", () => {
       toolFailLine("npm test", "Exit code 1", { seq: 1, program_token: "pm test", failure_class: "exit_1" }),
       toolOkLine("ls", { seq: 2, program_token: "ls" }),
     ]);
-    expect(deriveTailState(withLs, { turnStartOffset: 0 }).pendingFailures.has("bash|pm test")).toBe(true);
+    expect(deriveTailState(withLs, { turnStartOffset: 0, agentId: null }).pendingFailures.has("bash|pm test")).toBe(true);
     const resolved = withOffsets([...withLs, toolOkLine("pnpm test", { seq: 3, program_token: "pm test" })]);
-    expect(deriveTailState(resolved, { turnStartOffset: 0 }).pendingFailures.size).toBe(0);
+    expect(deriveTailState(resolved, { turnStartOffset: 0, agentId: null }).pendingFailures.size).toBe(0);
   });
 
   test("failureKeyOf prefers scope_refs[0] over the program token", () => {
@@ -232,7 +233,7 @@ describe("deriveTailState (§6.2 step 4)", () => {
 
   test("recentFires maps every fired memory id in the tail to its newest fired ts — any turn, any enforcement; rule-only lines add nothing", () => {
     // mem-x fired in the closed turn: outside firedKeys, inside recentFires.
-    const state = deriveTailState(lines, { turnStartOffset: secondTurnStart });
+    const state = deriveTailState(lines, { turnStartOffset: secondTurnStart, agentId: null });
     expect([...state.recentFires.entries()].sort()).toEqual([
       ["mem-x", "2026-11-08T09:00:02.000Z"],
       ["mem-y", "2026-11-08T09:00:06.000Z"],
@@ -247,13 +248,13 @@ describe("deriveTailState (§6.2 step 4)", () => {
       firedLine(["mem-a"], { turn_key: "t4", seq: 3, ts: "2026-11-08T10:00:00.000Z" }),
       firedLine([], { turn_key: "t4", seq: 4, ts: "2026-11-08T11:00:00.000Z", rule_codes: ["MANUAL_PRUNE"] }),
     ]);
-    const recent = deriveTailState(repeated, { turnStartOffset: repeated[3]!.offset }).recentFires;
+    const recent = deriveTailState(repeated, { turnStartOffset: repeated[3]!.offset, agentId: null }).recentFires;
     expect([...recent.entries()].sort()).toEqual([
       ["mem-a", "2026-11-08T10:30:00.000Z"],
       ["mem-b", "2026-11-08T10:30:00.000Z"],
     ]);
     expect(recent.has("rule:MANUAL_PRUNE")).toBe(false);
-    expect(deriveTailState([], { turnStartOffset: 0 }).recentFires.size).toBe(0);
+    expect(deriveTailState([], { turnStartOffset: 0, agentId: null }).recentFires.size).toBe(0);
   });
 });
 
@@ -309,12 +310,12 @@ describe("detectResolution (§5.1)", () => {
 describe("detectCorrection / detectRemember", () => {
   test("a failed tool at the end of the previous turn marks the next prompt as a correction", () => {
     const prev = [promptLine("x"), toolFailLine("npm test", "Exit code 1"), assistantLine("it failed"), markerLine("precompact")];
-    expect(detectCorrection({ prevTurnLines: prev, text: "ok try again" })).toBe(1);
+    expect(detectCorrection({ prevTurnLines: prev, text: "ok try again", agentId: null })).toBe(1);
   });
 
   test("a successful last tool does not", () => {
     const prev = [promptLine("x"), toolFailLine("npm test", "Exit code 1"), toolOkLine("pnpm test"), assistantLine("fixed")];
-    expect(detectCorrection({ prevTurnLines: prev, text: "looks good, continue" })).toBe(0);
+    expect(detectCorrection({ prevTurnLines: prev, text: "looks good, continue", agentId: null })).toBe(0);
   });
 
   test.each([
@@ -325,13 +326,55 @@ describe("detectCorrection / detectRemember", () => {
     ["looks good, continue", 0],
     ["add a test for the parser", 0],
   ])("vocabulary: %s → %s", (text, expected) => {
-    expect(detectCorrection({ prevTurnLines: [], text })).toBe(expected);
+    expect(detectCorrection({ prevTurnLines: [], text, agentId: null })).toBe(expected);
   });
 
   test("detectRemember is re-exported", () => {
     expect(detectRemember("remember to run lint")).toBe(true);
     expect(detectRemember("앞으로 pnpm 써")).toBe(true);
     expect(detectRemember("run lint")).toBe(false);
+  });
+});
+
+describe("per-agent tail state (rc.5 §4.3)", () => {
+  test("sameAgent: an absent or empty agent id is the main thread", () => {
+    expect(sameAgent({}, null)).toBe(true);
+    expect(sameAgent({ agent_id: "" }, null)).toBe(true);
+    expect(sameAgent({ agent_id: "a1" }, "a1")).toBe(true);
+    expect(sameAgent({ agent_id: "a1" }, null)).toBe(false);
+    expect(sameAgent({ agent_id: "a1" }, "a2")).toBe(false);
+    expect(sameAgent({}, "a1")).toBe(false);
+  });
+
+  test("each agent sees only its own fires, failures and last ref", () => {
+    const lines = withOffsets([
+      promptLine("go"),
+      firedLine(["mem-main"], { ts: "2026-11-08T09:00:01.000Z" }),
+      firedLine(["mem-a1"], { agent_id: "a1", ts: "2026-11-08T09:00:02.000Z" }),
+      toolFailLine("npm test", "Exit code 1", { agent_id: "a1", program_token: "pm test" }),
+      toolOkLine("cat src/main.ts", { scope_refs: ["src/main.ts"] }),
+      toolOkLine("cat src/agent.ts", { agent_id: "a1", scope_refs: ["src/agent.ts"] }),
+    ]);
+    const main = deriveTailState(lines, { turnStartOffset: 0, agentId: null });
+    const a1 = deriveTailState(lines, { turnStartOffset: 0, agentId: "a1" });
+    const a2 = deriveTailState(lines, { turnStartOffset: 0, agentId: "a2" });
+    expect([...main.firedKeys]).toEqual(["mem-main|bash"]);
+    expect([...a1.firedKeys]).toEqual(["mem-a1|bash"]);
+    expect(a2.firedKeys.size).toBe(0);
+    expect([...main.recentFires.keys()]).toEqual(["mem-main"]);
+    expect([...a1.recentFires.keys()]).toEqual(["mem-a1"]);
+    expect([...main.pendingFailures.keys()]).toEqual([]);
+    expect([...a1.pendingFailures.keys()]).toEqual(["bash|pm test"]);
+    expect(main.lastScopeRef).toBe("src/main.ts");
+    expect(a1.lastScopeRef).toBe("src/agent.ts");
+    expect(a2).toMatchObject({ lastScopeRef: null, openTurnHasLines: false });
+  });
+
+  test("detectCorrection looks only at the given agent's tool lines", () => {
+    const prev = [promptLine("go"), toolOkLine("npm run lint"), toolFailLine("npm run build", "Exit code 1", { agent_id: "bg" })];
+    expect(detectCorrection({ prevTurnLines: prev, text: "now update the docs", agentId: null })).toBe(0);
+    expect(detectCorrection({ prevTurnLines: prev, text: "now update the docs", agentId: "bg" })).toBe(1);
+    expect(detectCorrection({ prevTurnLines: [promptLine("go"), toolFailLine("npm run build", "Exit code 1")], text: "now update the docs", agentId: null })).toBe(1);
   });
 });
 

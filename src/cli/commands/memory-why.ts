@@ -126,7 +126,7 @@ function tailStateFor(ctx: CommandContext, sessionRef: string | null): { tail: P
   const session = resolveSessionRef(ctx.paths, sessionRef, { cwd: ctx.cwd });
   const state = readSessionState(session.statePath);
   const parsed = readLedgerTailLines(session.ledgerPath, LEDGER_LIMITS.tail_read_bytes);
-  const tail = deriveTailState(parsed.lines, { turnStartOffset: state?.turn_start_offset ?? 0 });
+  const tail = deriveTailState(parsed.lines, { turnStartOffset: state?.turn_start_offset ?? 0, agentId: null });
   return { tail, session: `${session.host}-${session.key}` };
 }
 

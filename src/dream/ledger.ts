@@ -238,6 +238,12 @@ export function readLedgerRangeLines(file: string, start: number, end: number): 
 // Tail state (§6.2 step 4, §5.1 resolution detection)
 // ---------------------------------------------------------------------------------------------
 
+/** The main thread is "no agent id": absent, or the empty string. */
+export function sameAgent(line: Pick<LedgerLine, "agent_id">, agentId: string | null): boolean {
+  return (line.agent_id ?? "") === (agentId ?? "");
+}
+
+/** Every field is derived from the lines of one agent only (rc.5 §4.3). */
 export interface TailState {
   /**
    * `memory_id|tool` of every memory and `rule:<code>|tool` of every rule fired in the open turn
@@ -268,7 +274,8 @@ export function firedKey(memoryId: string, tool: string): string {
   return `${memoryId}|${tool}`;
 }
 
-export function deriveTailState(lines: readonly OffsetLedgerLine[], options: { turnStartOffset: number }): TailState {
+/** Every field is derived from the lines of `options.agentId` only (the main thread is null). */
+export function deriveTailState(lines: readonly OffsetLedgerLine[], options: { turnStartOffset: number; agentId: string | null }): TailState {
   const firedKeys = new Set<string>();
   const recentFires = new Map<string, string>();
   const pendingFailures = new Map<string, ToolFailLine>();
@@ -276,6 +283,7 @@ export function deriveTailState(lines: readonly OffsetLedgerLine[], options: { t
   let openTurnHasLines = false;
 
   for (const line of lines) {
+    if (!sameAgent(line, options.agentId)) continue;
     const inTurn = line.offset >= options.turnStartOffset;
     if (inTurn) openTurnHasLines = true;
     switch (line.kind) {
@@ -363,12 +371,15 @@ export interface DetectCorrectionInput {
   /** Lines of the previous turn (any order of kinds; assistant/marker lines after the last tool line are skipped). */
   prevTurnLines: readonly LedgerLine[];
   text: string;
+  /** Only this agent's tool lines count; the main thread is null. */
+  agentId: string | null;
 }
 
 /** 1 when the previous turn's last tool_* line is a tool_fail, or the prompt matches the correction vocabulary. */
 export function detectCorrection(input: DetectCorrectionInput): 0 | 1 {
   for (let i = input.prevTurnLines.length - 1; i >= 0; i -= 1) {
     const line = input.prevTurnLines[i]!;
+    if (!sameAgent(line, input.agentId)) continue;
     if (line.kind === "tool_fail") return 1;
     if (line.kind === "tool_ok") break;
   }

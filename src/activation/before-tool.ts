@@ -4,7 +4,7 @@
  *
  * Steps 5–6 filter candidates (status/TTL → trigger → relevant_tools → signature or scope) and cool an
  * auto `advise` row fired within `before_tool.advise_repeat_hours` (rc.4 §1.4, `recently_fired`), step 7
- * adds policy rules, drops `(memory|tool)` pairs already fired in this turn (deny stays) and withholds the
+ * adds policy rules, drops `(memory|tool)` pairs already fired in this turn by the same agent (deny stays) and withholds the
  * derived rule of a cooled row (manual rules, human rows and blocking levels are never cooled), step 8
  * ranks (enforcement → signature match → human → score) under the type quotas and the budget, step 9
  * maps the top enforcement onto the host decision and downgrades `confirm` in non-interactive modes.
@@ -169,7 +169,7 @@ function evaluateCandidate(params: DecideBeforeToolParams, memory: SnapshotMemor
     return suppress("already_fired", "already fired for this tool in the open turn");
   }
 
-  // rc.4 §1.4 advise cooldown: an auto row at advise fires once per `advise_repeat_hours` per session (tail-bounded).
+  // rc.4 §1.4 advise cooldown: an auto row at advise fires once per `advise_repeat_hours` per agent of a session (tail-bounded; rc.5 §4.3).
   // soft_deny / confirm / deny rows block and are not cooled; human rows were asked for; a `ts` that does not parse never cools.
   const repeatHours = params.config.before_tool.advise_repeat_hours;
   if (repeatHours > 0 && memory.authority === "auto" && memory.enforcement === "advise") {
