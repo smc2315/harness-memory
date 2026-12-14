@@ -90,11 +90,11 @@ export function excerptEvidence(excerpts: readonly string[]): SignatureEvidence 
 
 /**
  * The refs the hook stored for the line: a path tool's digest is its one ref (§2.4), any other tool's are extracted.
- * A path tool called without a path (Grep, Glob) stored its JSON input as the digest and no ref.
+ * A path tool called without a path (Grep, Glob) stored its JSON input as the digest and no ref: a JSON digest always
+ * carries a colon, which `pathTargetRef` refuses, so the audit derives none either.
  */
 function excerptScopeRefs(tool: string, text: string): string[] {
   if (!isPathToolFamily(toolFamily(tool))) return extractScopeRefs(text);
-  if (text.startsWith("{")) return [];
   const ref = pathTargetRef(text);
   return ref === null ? [] : [ref];
 }

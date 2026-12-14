@@ -243,7 +243,6 @@ export function sameAgent(line: Pick<LedgerLine, "agent_id">, agentId: string | 
   return (line.agent_id ?? "") === (agentId ?? "");
 }
 
-/** Every field is derived from the lines of one agent only (rc.5 §4.3). */
 /** Every field is per agent: `deriveTailState` reads only the lines of `agentId` (the main thread is "no `agent_id`"). */
 export interface TailState {
   /**

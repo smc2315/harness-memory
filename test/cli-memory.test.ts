@@ -186,6 +186,8 @@ describe("signature audit helpers (memory:list --signature-unsupported)", () => 
   test("a path tool's stored digest is audited as one ref, the way the hook builds it", () => {
     expect(excerptEvidence(["e4 [tool_ok] edit: src/my file.ts → ok"]).toolLines[0]?.scope_refs).toEqual(["src/my file.ts"]);
     expect(excerptEvidence(["e4 [tool_ok] edit: C:/elsewhere/x.ts → ok"]).toolLines[0]?.scope_refs).toEqual([]);
+    // a real file whose name starts with a brace keeps its ref, as in the hook
+    expect(excerptEvidence(["e4 [tool_ok] edit: src/{x}.ts → ok", "e5 [tool_ok] edit: {x}.ts → ok"]).toolLines.map((line) => line.scope_refs)).toEqual([["src/{x}.ts"], ["{x}.ts"]]);
   });
 
   test("a Grep or Glob line without a path stored its JSON input as the digest and no ref: the audit derives none either (m4)", () => {
