@@ -10,10 +10,23 @@ import { afterEach, describe, expect, test } from "vitest";
 
 import { selectAfterToolHints } from "../src/activation/after-tool";
 import { activateBeforeModel } from "../src/activation/before-model";
-import { buildRecallIndex } from "../src/activation/recall";
+import { buildRecallIndex, RECALL_RENDERER_WORDS, RECALL_STOP_WORDS, recallProcessTerm } from "../src/activation/recall";
 import { decideBeforeTool, type BeforeToolInput } from "../src/activation/before-tool";
 import { applyBudget, isHostLoadedFile, itemFromSnapshotMemory, renderItemText, renderReason, stripControlCharacters } from "../src/activation/injection";
-import { LEXICAL_TOKENIZER_ID, normalizeLexicalScore, snapshotTokenize, stripHangulParticles } from "../src/activation/lexical-snapshot";
+import {
+  LEXICAL_PREFIX_MIN_CHARS,
+  LEXICAL_PREFIX_MIN_HANGUL,
+  LEXICAL_STOP_WORDS,
+  LEXICAL_TOKENIZER_ID,
+  lexicalDefaultOptions,
+  lexicalPrefix,
+  lexicalProcessQueryTerm,
+  lexicalQueryTerms,
+  lexicalSnapshotOptions,
+  normalizeLexicalScore,
+  snapshotTokenize,
+  stripHangulParticles,
+} from "../src/activation/lexical-snapshot";
 import { snapshotMemoryScore, trustMultiplier } from "../src/activation/scoring";
 import { buildDigestMessage, selectSessionStartItems } from "../src/activation/session-start";
 import {
@@ -34,6 +47,7 @@ import {
   FIXTURE_NOW,
   fixtureMemory,
   fixtureRule,
+  generateMemories,
   type HarnessFixture,
 } from "./helpers/snapshot-fixture";
 
@@ -42,7 +56,7 @@ function load(memories: SnapshotMemory[], rules = [] as ReturnType<typeof fixtur
   return { snapshot, compiled: compileSnapshotRegexes(memories), stale: false, byId: new Map(memories.map((memory) => [memory.id, memory])) };
 }
 
-const emptyTail = { firedKeys: new Set<string>(), lastScopeRef: null as string | null };
+const emptyTail = { firedKeys: new Set<string>(), lastScopeRef: null as string | null, recentFires: new Map<string, string>() };
 
 function bashInput(command: string, overrides: Partial<BeforeToolInput> = {}): BeforeToolInput {
   return { canonical: "bash", dialect: "bash", targetKind: "command", target: command, scopeRefs: [], permissionMode: "default", ...overrides };
@@ -66,7 +80,7 @@ describe("decideBeforeTool", () => {
     expect(withRefs.suppressed).toContainEqual(expect.objectContaining({ id: "narrow-sig", kind: "scope_mismatch" }));
 
     // lastScopeRef inside the scope adds the +0.25 bonus but never suppresses.
-    const bonus = decideBeforeTool({ loaded, tailState: { firedKeys: new Set(), lastScopeRef: "src/db/store.ts" }, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    const bonus = decideBeforeTool({ loaded, tailState: { firedKeys: new Set(), lastScopeRef: "src/db/store.ts", recentFires: new Map<string, string>() }, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
     const plain = decideBeforeTool({ loaded, tailState: emptyTail, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
     expect(bonus.activated[0]!.score).toBeCloseTo(plain.activated[0]!.score + 0.25, 6);
   });
@@ -116,14 +130,78 @@ describe("decideBeforeTool", () => {
     const soft = fixtureMemory({ id: "soft-1", enforcement: "soft_deny", signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "rm -rf" } });
     const confirm = fixtureMemory({ id: "confirm-1", type: "policy", authority: "human", enforcement: "confirm", signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "rm -rf" } });
     const loaded = load([deny, soft, confirm]);
-    const fired = { firedKeys: new Set(["deny-1|bash", "soft-1|bash", "confirm-1|bash"]), lastScopeRef: null };
+    const fired = { firedKeys: new Set(["deny-1|bash", "soft-1|bash", "confirm-1|bash"]), lastScopeRef: null, recentFires: new Map<string, string>() };
     const decision = decideBeforeTool({ loaded, tailState: fired, input: bashInput("rm -rf dist"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
     expect(decision.activated.map((item) => item.id)).toEqual(["deny-1"]);
     expect(decision.suppressed.filter((entry) => entry.kind === "already_fired").map((entry) => entry.id).sort()).toEqual(["confirm-1", "soft-1"]);
 
     // Same memory, different tool → not excluded.
-    const otherTool = decideBeforeTool({ loaded, tailState: { firedKeys: new Set(["soft-1|edit"]), lastScopeRef: null }, input: bashInput("rm -rf dist"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    const otherTool = decideBeforeTool({ loaded, tailState: { firedKeys: new Set(["soft-1|edit"]), lastScopeRef: null, recentFires: new Map<string, string>() }, input: bashInput("rm -rf dist"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
     expect(otherTool.activated.map((item) => item.id)).toContain("soft-1");
+  });
+
+  test("advise cooldown (rc.4 §1.4): an auto advise row fired within before_tool.advise_repeat_hours is suppressed recently_fired; soft_deny, human, a 0 window and an unparsable ts are not", () => {
+    const signature = { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "pm test" } as const;
+    const autoAdvise = fixtureMemory({ id: "cool-auto", signature });
+    const autoSoft = fixtureMemory({ id: "cool-soft", signature, enforcement: "soft_deny" });
+    const humanAdvise = fixtureMemory({ id: "cool-human", type: "workflow", authority: "human", enforcement: "advise", signature });
+    const loaded = load([autoAdvise, autoSoft, humanAdvise]);
+    const threeHoursAgo = "2026-11-08T09:00:00.000Z"; // FIXTURE_NOW is 2026-11-08T12:00:00.000Z
+    const tail = (ts: string) => ({ firedKeys: new Set<string>(), lastScopeRef: null, recentFires: new Map([["cool-auto", ts], ["cool-soft", ts], ["cool-human", ts]]) });
+    const ids = (decision: ReturnType<typeof decideBeforeTool>) => decision.activated.map((item) => item.id).sort();
+    const cooledEntries = (decision: ReturnType<typeof decideBeforeTool>) => decision.suppressed.filter((entry) => entry.kind === "recently_fired");
+
+    const cooled = decideBeforeTool({ loaded, tailState: tail(threeHoursAgo), input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(ids(cooled)).toEqual(["cool-human", "cool-soft"]);
+    expect(cooledEntries(cooled)).toEqual([{ id: "cool-auto", kind: "recently_fired", reason: `fired at ${threeHoursAgo}; repeats after 4 h` }]);
+    expect([...(cooled.fired?.memory_ids ?? [])].sort()).toEqual(["cool-human", "cool-soft"]);
+
+    // Exactly at the window edge the row is delivered again (`now - last < hours * 3_600_000`).
+    const edge = decideBeforeTool({ loaded, tailState: tail("2026-11-08T08:00:00.000Z"), input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(ids(edge)).toEqual(["cool-auto", "cool-human", "cool-soft"]);
+    expect(cooledEntries(edge)).toEqual([]);
+
+    // The window is the configured value, not a literal 4: a 1-hour window lets a fire from 3 h ago through …
+    const oneHour = decideBeforeTool({ loaded, tailState: tail(threeHoursAgo), input: bashInput("npm test"), config: { before_tool: { ...DEFAULT_CONFIG.before_tool, advise_repeat_hours: 1 } }, now: FIXTURE_NOW });
+    expect(ids(oneHour)).toContain("cool-auto");
+    // … and 0 disables the cooldown (today's behaviour), even for a fire one minute ago.
+    const off = decideBeforeTool({ loaded, tailState: tail("2026-11-08T11:59:00.000Z"), input: bashInput("npm test"), config: { before_tool: { ...DEFAULT_CONFIG.before_tool, advise_repeat_hours: 0 } }, now: FIXTURE_NOW });
+    expect(ids(off)).toEqual(["cool-auto", "cool-human", "cool-soft"]);
+    expect(cooledEntries(off)).toEqual([]);
+
+    // A fired ts that does not parse never cools (the `Number.isFinite(Date.parse(last))` guard).
+    const junk = decideBeforeTool({ loaded, tailState: tail("not-a-date"), input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(ids(junk)).toEqual(["cool-auto", "cool-human", "cool-soft"]);
+    expect(cooledEntries(junk)).toEqual([]);
+
+    // A row the tail never named is untouched.
+    const fresh = decideBeforeTool({ loaded, tailState: emptyTail, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(ids(fresh)).toEqual(["cool-auto", "cool-human", "cool-soft"]);
+  });
+
+  test("advise cooldown (rc.4 §1.4): a derived rule of a cooled auto advise policy is withheld with the same kind; a manual rule in the same call is delivered", () => {
+    const signature = { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "pm test" } as const;
+    const policy = fixtureMemory({ id: "cool-policy", type: "policy", signature }); // auto, advise
+    const derived = fixtureRule({ id: "rule-cool-policy", rule_code: "POL-cool-pol-before_tool", memory_id: "cool-policy", tool_pattern: "bash", target_kind: "command", pattern_kind: "cmd", arg_pattern: "pm test", enforcement: "advise", message: policy.summary });
+    const manual = fixtureRule({ id: "rule-manual-note", rule_code: "MANUAL_TEST_NOTE", memory_id: null, tool_pattern: "bash", target_kind: "command", pattern_kind: "cmd", arg_pattern: "pm test", enforcement: "advise", message: "Run the suite from the package root" });
+    const loaded = load([policy], [derived, manual]);
+    const threeHoursAgo = "2026-11-08T09:00:00.000Z";
+    const rowReason = `fired at ${threeHoursAgo}; repeats after 4 h`;
+
+    const cooled = decideBeforeTool({ loaded, tailState: { firedKeys: new Set<string>(), lastScopeRef: null, recentFires: new Map([["cool-policy", threeHoursAgo]]) }, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(cooled.activated.map((item) => item.id)).toEqual(["rule:MANUAL_TEST_NOTE"]);
+    expect(cooled.rules.map((rule) => rule.ruleCode)).toEqual(["MANUAL_TEST_NOTE"]);
+    expect(cooled.suppressed.filter((entry) => entry.id === "cool-policy")).toEqual([
+      { id: "cool-policy", kind: "recently_fired", reason: rowReason },
+      { id: "cool-policy", kind: "recently_fired", reason: `rule POL-cool-pol-before_tool: ${rowReason}` },
+    ]);
+    expect(cooled.fired).toMatchObject({ memory_ids: [], rule_codes: ["MANUAL_TEST_NOTE"], enforcement: "advise", decision: "none" });
+
+    // Outside the window the row fires through its own candidacy and the derived rule is listed as today.
+    const fresh = decideBeforeTool({ loaded, tailState: emptyTail, input: bashInput("npm test"), config: DEFAULT_CONFIG, now: FIXTURE_NOW });
+    expect(fresh.activated.map((item) => item.id)).toEqual(["cool-policy", "rule:MANUAL_TEST_NOTE"]);
+    expect(fresh.rules.map((rule) => rule.ruleCode).sort()).toEqual(["MANUAL_TEST_NOTE", "POL-cool-pol-before_tool"]);
+    expect(fresh.suppressed.filter((entry) => entry.kind === "recently_fired")).toEqual([]);
   });
 
   test("filters: status, ttl, trigger, relevant_tools (mcp prefix), signature target kind and signature-less types", () => {
@@ -322,6 +400,148 @@ describe("activateBeforeModel", () => {
     const empty = await activateBeforeModel({ loaded, lexical, prompt: "", lastScopeRef: null, host: "claude-code", config: DEFAULT_CONFIG, now: FIXTURE_NOW, recall: index, sessionKey: "key-me" });
     expect(empty.recall).toEqual([]);
   });
+
+  const gateRows = () => ({
+    release: fixtureMemory({ id: "release", type: "workflow", lifecycle_triggers: ["before_model"], summary: "Run the full vitest suite before every release", details: "" }),
+    notes: fixtureMemory({ id: "notes", type: "workflow", lifecycle_triggers: ["before_model"], summary: "Vitest config lives in vitest.config.ts", details: "" }),
+    aliasOnly: fixtureMemory({ id: "alias-only", type: "workflow", lifecycle_triggers: ["before_model"], summary: "Deploy with the blue-green script", details: "", aliases: ["release"] }),
+    nightly: fixtureMemory({ id: "nightly", type: "workflow", lifecycle_triggers: ["before_model"], summary: "Suites run nightly", details: "" }),
+  });
+  /** The gate rows (plus `extra`) in a fresh fixture; `base` carries every `activateBeforeModel` argument but the prompt and config. */
+  async function gateFixture(extra: SnapshotMemory[] = []) {
+    const rows = gateRows();
+    fixture = createHarnessFixture({ memories: [...extra, ...Object.values(rows)] });
+    const loaded = readActiveSnapshot(fixture.paths, { spawnWorker: null })!;
+    const lexical = await readLexicalSnapshot(fixture.paths);
+    return { rows, base: { loaded, lexical, lastScopeRef: null, host: "claude-code" as const, now: FIXTURE_NOW } };
+  }
+  const GATED_PROMPT = "when is the next release of the vitest suite"; // content stems: next, release, vitest, suite
+  const OPEN_GATE = { before_model: { ...DEFAULT_CONFIG.before_model, min_term_matches: 0 } };
+
+  test("coverage gate (rc.4 §3.3): a ≥ 3-stem prompt needs two distinct matched stems or an alias hit; min_term_matches 0 restores today's behaviour; dense-only hits are not gated", async () => {
+    const { base } = await gateFixture();
+    const gated = await activateBeforeModel({ ...base, prompt: GATED_PROMPT, config: DEFAULT_CONFIG });
+    expect(gated.items.map((item) => item.id)).toEqual(["release", "alias-only"]);
+    expect(gated.suppressed).toContainEqual({ id: "notes", kind: "low_coverage", reason: "matched 1 of 4 query terms" });
+    expect(gated.suppressed).toContainEqual({ id: "nightly", kind: "low_coverage", reason: "matched 1 of 4 query terms" });
+
+    const open = await activateBeforeModel({ ...base, prompt: GATED_PROMPT, config: OPEN_GATE });
+    expect(open.items.map((item) => item.id)).toEqual(["release", "notes", "alias-only", "nightly"]);
+    expect(open.suppressed.filter((entry) => entry.kind === "low_coverage")).toEqual([]);
+
+    const dense = { topk: async () => ({ ids: ["notes"], scores: [0.9] }) };
+    const rescued = await activateBeforeModel({ ...base, prompt: GATED_PROMPT, dense, config: DEFAULT_CONFIG });
+    expect(rescued.items.find((item) => item.id === "notes")?.source).toBe("dense");
+    expect(rescued.suppressed.find((entry) => entry.id === "notes")).toBeUndefined();
+  });
+
+  test("coverage gate: a 1–2-stem prompt keeps an exact single match and drops a prefix-only one", async () => {
+    const { base } = await gateFixture();
+    const two = await activateBeforeModel({ ...base, prompt: "vitest suite", config: DEFAULT_CONFIG });
+    expect(two.items.map((item) => item.id)).toEqual(["release", "notes"]);
+    expect(two.suppressed).toContainEqual({ id: "nightly", kind: "low_coverage", reason: "no exact term match among 1 prefix hit(s) of 2 query terms (1–2-stem prompt)" });
+    expect(two.suppressed.find((entry) => entry.id === "alias-only")?.kind).toBe("retrieval_miss");
+
+    const one = await activateBeforeModel({ ...base, prompt: "release", config: DEFAULT_CONFIG });
+    expect(one.items.map((item) => item.id).sort()).toEqual(["alias-only", "release"]);
+
+    const open = await activateBeforeModel({ ...base, prompt: "vitest suite", config: OPEN_GATE });
+    expect(open.items.map((item) => item.id)).toEqual(["release", "notes", "nightly"]);
+  });
+
+  test("coverage gate (Review Focus 1): a prompt with no content stems injects baseline rows only — every scoped row is a retrieval_miss, no low_coverage, no exception", async () => {
+    // A Korean-summary row that contains the inflected function words `지금은` / `저는` verbatim (final review HOOK-1 / HOOK-5).
+    const koNow = fixtureMemory({ id: "ko-now", type: "workflow", lifecycle_triggers: ["before_model"], summary: "저는 지금은 테스트 환경만 쓴다", details: "" });
+    const { base } = await gateFixture([baseline, globalRow, koNow]);
+    // `해줘` is a Korean request filler, `a` a 1-char Latin term, the English prompts are function words only (LEXICAL_STOP_WORDS, Task 10);
+    // `지금은` / `저는` / `다시는` / `지금도` are inflected stop words — the query side tests the stop set against the particle-stripped stem too.
+    for (const prompt of ["해줘", "a", "do we have it", "what is this", "지금은 해줘", "저는 지금은 뭐 해줘", "다시는 지금도"]) {
+      expect(lexicalQueryTerms(prompt), prompt).toEqual([]);
+      const result = await activateBeforeModel({ ...base, prompt, config: DEFAULT_CONFIG });
+      expect(result.items.map((item) => item.id), prompt).toEqual(["baseline"]);
+      expect(result.lexicalUsed, prompt).toBe(true);
+      expect(result.suppressed.filter((entry) => entry.kind === "retrieval_miss").map((entry) => entry.id).sort(), prompt).toEqual(["alias-only", "global", "ko-now", "nightly", "notes", "release"]);
+      expect(result.suppressed.filter((entry) => entry.kind === "low_coverage"), prompt).toEqual([]);
+      expect(result.diagnostics.near_misses, prompt).toEqual([]);
+    }
+    // In the ≥ 3-stem regime the stop-word stem `지금` no longer counts as a matched stem: `테스트` alone is one of three.
+    const three = await activateBeforeModel({ ...base, prompt: "지금은 테스트 스크립트 돌려", config: DEFAULT_CONFIG });
+    expect(lexicalQueryTerms("지금은 테스트 스크립트 돌려")).toEqual(["테스트", "스크립트", "돌려"]);
+    expect(three.items.map((item) => item.id)).toEqual(["baseline"]);
+    expect(three.suppressed.find((entry) => entry.id === "ko-now")).toEqual({ id: "ko-now", kind: "low_coverage", reason: "matched 1 of 3 query terms" });
+  });
+
+  test("coverage gate (final review HOOK-4): a raised min_term_matches is capped at the prompt's own stem count, so a 3-stem prompt can still inject a row matching all three", async () => {
+    const { base } = await gateFixture();
+    const strict = { before_model: { ...DEFAULT_CONFIG.before_model, min_term_matches: 5 } };
+    const result = await activateBeforeModel({ ...base, prompt: "release vitest suite", config: strict });
+    expect(lexicalQueryTerms("release vitest suite")).toEqual(["release", "vitest", "suite"]);
+    expect(result.items.map((item) => item.id)).toEqual(["release", "alias-only"]);
+    expect(result.suppressed).toContainEqual({ id: "notes", kind: "low_coverage", reason: "matched 1 of 3 query terms" });
+  });
+
+  test("diagnostics: activated carries source, scores and matched stems; near_misses lists the gated lexical rows by normalized score", async () => {
+    const { rows, base } = await gateFixture();
+    const gated = await activateBeforeModel({ ...base, prompt: GATED_PROMPT, config: DEFAULT_CONFIG });
+    expect(gated.diagnostics.activated.map((entry) => [entry.id, entry.source, [...entry.query_terms].sort()])).toEqual([
+      ["release", "lexical", ["release", "suite", "vitest"]],
+      ["alias-only", "lexical", ["release"]],
+    ]);
+    expect(gated.diagnostics.near_misses.map((miss) => [miss.id, miss.kind, miss.query_terms])).toEqual([
+      ["notes", "low_coverage", ["vitest"]],
+      ["nightly", "low_coverage", ["suite"]],
+    ]);
+
+    const two = await activateBeforeModel({ ...base, prompt: "vitest suite", config: DEFAULT_CONFIG });
+    expect(two.diagnostics.near_misses).toEqual([{ id: "nightly", kind: "low_coverage", lexical_norm: expect.any(Number), query_terms: ["suite"] }]);
+    const first = two.diagnostics.activated[0]!;
+    expect([first.id, first.source, [...first.query_terms].sort()]).toEqual(["release", "lexical", ["suite", "vitest"]]);
+    expect(first.lexical_norm).toBeGreaterThanOrEqual(DEFAULT_CONFIG.before_model.min_score);
+    expect(first.lexical_raw).toBeGreaterThan(first.lexical_norm!);
+    expect(first.score).toBeCloseTo(snapshotMemoryScore(rows.release, Date.parse(FIXTURE_NOW)) * 0.4 + first.lexical_norm! * 0.6, 6);
+
+    const dense = { topk: async () => ({ ids: ["notes"], scores: [0.9] }) };
+    const rescued = await activateBeforeModel({ ...base, prompt: GATED_PROMPT, dense, config: DEFAULT_CONFIG });
+    const notes = rescued.diagnostics.activated.find((entry) => entry.id === "notes")!;
+    expect(notes).toMatchObject({ source: "dense", query_terms: ["vitest"] });
+    expect(notes.lexical_norm).toBeGreaterThanOrEqual(DEFAULT_CONFIG.before_model.min_score);
+
+    const open = await activateBeforeModel({ ...base, prompt: "vitest suite", config: OPEN_GATE });
+    expect(open.diagnostics.near_misses).toEqual([]);
+  });
+
+  test("300-row latency corpus: function-word prompts inject nothing beyond baseline, `pnpm test` keeps its exact `test` hits, diagnostics mirror the injected items", async () => {
+    fixture = createHarnessFixture({ memories: [baseline, scoped, globalRow, hostLoaded, ...generateMemories(300)] });
+    const loaded = readActiveSnapshot(fixture.paths, { spawnWorker: null })!;
+    const lexical = await readLexicalSnapshot(fixture.paths);
+    expect(lexical?.documentCount).toBe(304);
+    const base = { loaded, lexical, lastScopeRef: null, host: "claude-code" as const, config: DEFAULT_CONFIG, now: FIXTURE_NOW };
+
+    const readme = await activateBeforeModel({ ...base, prompt: "do we need a readme?" });
+    expect(readme.items.map((item) => item.id)).toEqual(["baseline"]);
+    expect(readme.diagnostics.near_misses).toEqual([]);
+    const bare = await activateBeforeModel({ ...base, prompt: "a" });
+    expect(bare.items.map((item) => item.id)).toEqual(["baseline"]);
+
+    // Without a path token the 20 best raw hits are out-of-scope `test/**` rows (stated choice); the scope ref puts the 25 `test/**`
+    // before_model rows in scope (limit 39) and pins the exact `test` hits.
+    const pnpm = await activateBeforeModel({ ...base, prompt: "pnpm test", lastScopeRef: "test/hooks.test.ts" });
+    expect(pnpm.items).toHaveLength(DEFAULT_CONFIG.before_model.max_items);
+    expect(pnpm.items.map((item) => item.id).slice(0, 2)).toEqual(["baseline", "global"]);
+    for (const item of pnpm.items.slice(2)) expect(loaded.byId.get(item.id)?.scope_glob, item.id).toBe("test/**");
+    expect(pnpm.suppressed.filter((entry) => entry.kind === "low_coverage")).toEqual([]);
+    expect(pnpm.diagnostics.activated.map((entry) => entry.id)).toEqual(pnpm.items.map((item) => item.id));
+    expect(pnpm.diagnostics.near_misses).toEqual([]); // every lexical row passed both gates; rows outside the fusion width are not near misses
+    for (const entry of pnpm.diagnostics.activated) {
+      if (entry.source === "baseline") {
+        expect(entry.lexical_norm).toBeNull();
+        continue;
+      }
+      expect(entry.source).toBe("lexical");
+      expect(entry.query_terms.every((term) => term === "pnpm" || term === "test")).toBe(true);
+      expect(entry.lexical_norm).toBeGreaterThanOrEqual(DEFAULT_CONFIG.before_model.min_score);
+    }
+  });
 });
 
 describe("session start and after tool", () => {
@@ -513,5 +733,118 @@ describe("injection helpers, scoring and tokenizer", () => {
     expect(snapshotTokenize("getUserName 테스트를 run_tests")).toEqual(["get", "user", "name", "테스트", "테스트를", "run", "tests"]);
     expect(normalizeLexicalScore(0)).toBe(0);
     expect(normalizeLexicalScore(1)).toBeCloseTo(0.5, 6);
+  });
+});
+
+describe("lexical query hygiene (rc.4 §3.1–3.2)", () => {
+  let fixture: HarnessFixture | null = null;
+
+  afterEach(() => {
+    fixture?.cleanup();
+    fixture = null;
+  });
+
+  test("lexicalProcessQueryTerm drops stop words in both scripts (stem and original form) and 1-char Latin terms; Hangul of any length stays", () => {
+    for (const word of ["the", "do", "a", "we", "about", "again", "please"]) expect(lexicalProcessQueryTerm(word), word).toBeNull();
+    for (const word of ["그", "이", "것", "또는", "그리고", "하지만", "하지", "다시", "어떻게", "해줘", "해주세요", "주세요", "있다", "되다"]) expect(lexicalProcessQueryTerm(word), word).toBeNull();
+    // final review HOOK-1: an inflected stop word is judged on its particle-stripped stem too (snapshotTokenize emits stem + original, so the original must go as well)
+    for (const word of ["지금은", "지금도", "다시는", "그리고는"]) expect(lexicalProcessQueryTerm(word), word).toBeNull();
+    for (const word of ["지금은", "지금도", "다시는"]) expect(recallProcessTerm(word), word).toBeNull();
+    // HOOK-5: the one-syllable function words cannot be stripped (the stem would be one syllable), so their common inflected forms are listed
+    for (const word of ["것을", "것이", "것은", "것도", "수가", "수는", "등을", "등의", "등은", "저는", "이는", "그는", "제가", "저희"]) expect(lexicalProcessQueryTerm(word), word).toBeNull();
+    expect(lexicalProcessQueryTerm("테스트를")).toBe("테스트를");
+    expect(lexicalProcessQueryTerm("x")).toBeNull();
+    expect(lexicalProcessQueryTerm("앱")).toBe("앱");
+    expect(lexicalProcessQueryTerm("집")).toBe("집");
+    expect(lexicalProcessQueryTerm("git")).toBe("git");
+    expect(lexicalProcessQueryTerm("Docs")).toBe("docs");
+    // renderer vocabulary stays recall-only: "why did the import fail?" names content for the memory index
+    for (const word of RECALL_RENDERER_WORDS) {
+      expect(LEXICAL_STOP_WORDS.has(word), word).toBe(false);
+      expect(lexicalProcessQueryTerm(word), word).toBe(word);
+      expect(recallProcessTerm(word), word).toBeNull();
+    }
+    expect([...RECALL_RENDERER_WORDS]).toEqual(["failed", "resolved", "unresolved", "tools", "files", "import", "prompt", "empty", "episode"]);
+    expect(RECALL_STOP_WORDS.size).toBe(LEXICAL_STOP_WORDS.size + RECALL_RENDERER_WORDS.length);
+    for (const word of ["the", "그리고", "하지"]) expect(RECALL_STOP_WORDS.has(word), word).toBe(true);
+    expect(recallProcessTerm("그리고")).toBeNull();
+    expect(recallProcessTerm("tests")).toBe("tests");
+  });
+
+  test("lexicalPrefix: Latin terms expand at ≥ 4 chars, Hangul at ≥ 3 syllables", () => {
+    expect(LEXICAL_PREFIX_MIN_CHARS).toBe(4);
+    expect(LEXICAL_PREFIX_MIN_HANGUL).toBe(3);
+    expect(lexicalPrefix("doc")).toBe(false);
+    expect(lexicalPrefix("pub")).toBe(false);
+    expect(lexicalPrefix("docs")).toBe(true);
+    expect(lexicalPrefix("어린")).toBe(false);
+    expect(lexicalPrefix("고양")).toBe(false);
+    expect(lexicalPrefix("어린이")).toBe(true);
+  });
+
+  test("lexicalQueryTerms: distinct content stems — inflected Korean folds onto the stem, stop words and 1-char Latin terms are gone", () => {
+    expect(lexicalQueryTerms("do we need a readme?")).toEqual(["need", "readme"]);
+    expect(lexicalQueryTerms("a")).toEqual([]);
+    expect(lexicalQueryTerms("해줘")).toEqual([]);
+    expect(lexicalQueryTerms("pnpm test")).toEqual(["pnpm", "test"]);
+    expect(lexicalQueryTerms("하지만 테스트를 다시 돌려 주세요")).toEqual(["테스트", "돌려"]);
+    expect(lexicalQueryTerms("스크립트 스크립트를")).toEqual(["스크립트"]);
+    expect(lexicalQueryTerms("what is the best way to do this in the repo")).toEqual(["best", "way", "repo"]);
+    // deferred T10 F1: one strip per raw token — exactly the first term snapshotTokenize emits, so 고양이에게는 folds onto 고양이, never 고양
+    expect(lexicalQueryTerms("고양이에게는")).toEqual(["고양이"]);
+    // HOOK-5: `등을` is a listed inflected function word; `확인해줘` itself shows the `-해줘` suffix is stopped only as a standalone token
+    expect(lexicalQueryTerms("등을 확인해줘")).toEqual(["확인해줘"]);
+    // final fix-up RR-4: `수도` is the content noun (capital city, water supply) at least as often as `수 + 도`, so it is not stopped
+    expect(LEXICAL_STOP_WORDS.has("수도")).toBe(false);
+    expect(lexicalQueryTerms("수도 요금 처리 스크립트")).toEqual(["수도", "요금", "처리", "스크립트"]);
+  });
+
+  test("both option sets query with the shared processTerm and prefix predicate; the index side and the tokenizer stamp are unchanged", () => {
+    const stamped = lexicalSnapshotOptions();
+    const plain = lexicalDefaultOptions();
+    expect(stamped.searchOptions?.processTerm).toBe(lexicalProcessQueryTerm);
+    expect(plain.searchOptions?.processTerm).toBe(lexicalProcessQueryTerm);
+    expect(stamped.searchOptions?.prefix).toBe(lexicalPrefix);
+    expect(plain.searchOptions?.prefix).toBe(lexicalPrefix);
+    expect(stamped.processTerm).toBeUndefined();
+    expect(plain.processTerm).toBeUndefined();
+    expect(stamped.tokenize).toBe(snapshotTokenize);
+    expect(stamped.searchOptions?.boost).toEqual({ summary: 2.5, aliases: 2, details: 1 });
+    expect(stamped.searchOptions?.combineWith).toBe("OR");
+    expect(LEXICAL_TOKENIZER_ID).toBe("code-aware-hangul.v1");
+  });
+
+  test("searcher: function words and short prefixes no longer hit; exact short terms and Korean stems still do", async () => {
+    // other fields: `fixtureMemory` defaults — the searcher reads only the lexical file, which `createHarnessFixture` builds from every row it is given (`snapshot-fixture.ts:173`)
+    const rows = [
+      fixtureMemory({ id: "docs", summary: "Keep the docs folder in sync with the CLI", details: "" }),
+      fixtureMemory({ id: "git", summary: "Never run git push --force on main", details: "" }),
+      fixtureMemory({ id: "npm-env", summary: "npm reads the env file before every script", details: "" }),
+      fixtureMemory({ id: "ko-prince", summary: "어린왕자 프로젝트의 문서는 영어로 유지한다", details: "", aliases: ["어린왕자"] }),
+      fixtureMemory({ id: "ko-goyang", summary: "고양시 지사 서버는 별도 VPN을 쓴다", details: "" }),
+      fixtureMemory({ id: "ko-menu", summary: "메뉴 변경은 디자인 리뷰를 거친다", details: "지금은 메뉴 변경을 받지 않는다" }),
+    ];
+    fixture = createHarnessFixture({ memories: rows });
+    const searcher = (await readLexicalSnapshot(fixture.paths))!;
+    const ids = (query: string): string[] => searcher.search(query, 10).map((hit) => hit.id).sort();
+    // `do` is a stop word (before rc.4 it prefix-matched `docs`); `doc` is a 3-char prefix and never expands.
+    expect(ids("do we need a readme?")).toEqual([]);
+    expect(ids("doc")).toEqual([]);
+    expect(ids("docs")).toEqual(["docs"]);
+    // exact short Latin terms keep matching
+    expect(ids("git")).toEqual(["git"]);
+    expect(ids("npm")).toEqual(["npm-env"]);
+    expect(ids("env")).toEqual(["npm-env"]);
+    // exact 2-syllable Korean nouns keep matching (stem of 서버는 = 서버)
+    expect(ids("메뉴")).toEqual(["ko-menu"]);
+    expect(ids("서버")).toEqual(["ko-goyang"]);
+    // 어린이를 → stem 어린 (2 syllables) no longer expands to 어린왕자; 메뉴 still finds the menu row
+    expect(ids("어린이를 위한 메뉴 추가")).toEqual(["ko-menu"]);
+    // 고양이 → stem 고양 no longer expands to 고양시
+    expect(ids("고양이 아이콘 바꿔줘")).toEqual([]);
+    expect(ids("어린왕자 문서")).toEqual(["ko-prince"]);
+    // HOOK-1: an inflected stop word in the query (`지금은`) hits nothing, even a row that contains it verbatim
+    expect(ids("지금은 해줘")).toEqual([]);
+    expect(ids("지금은 메뉴 바꿔줘")).toEqual(["ko-menu"]);
   });
 });

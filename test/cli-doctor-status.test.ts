@@ -11,8 +11,9 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import type { DoctorReport } from "../src/cli/commands/doctor";
 import type { StatusReport } from "../src/cli/commands/status";
+import { projectSlug } from "../src/cli/lib/auto-memory";
 import { readGitTrackedFiles } from "../src/cli/lib/diagnostics";
-import type { InstallManifest } from "../src/cli/lib/manifest";
+import { writeManifest, type InstallManifest } from "../src/cli/lib/manifest";
 import { STATE_GITIGNORE_CONTENT, stableExecPath } from "../src/cli/lib/paths";
 import { listHarnessHooks } from "../src/cli/lib/settings";
 import { createCliStore } from "../src/cli/lib/store";
@@ -20,7 +21,7 @@ import { loadConfig } from "../src/core/config";
 import { LOCK_OWNER_FILE } from "../src/db/locks";
 import { ExtractionRunRepository } from "../src/db/repositories/runs";
 import { MemoryRepository } from "../src/memory/repository";
-import { createCliProject, runHm, type CliProject } from "./helpers/cli-run";
+import { createCliProject, runHm, type CliProject, type RunHmOptions } from "./helpers/cli-run";
 import { LEGACY_FIXTURES } from "./helpers/create-test-db";
 import { humanMemory, insertEpisode } from "./helpers/memory-fixtures";
 
@@ -70,6 +71,58 @@ function writeHookLog(durations: readonly number[]): void {
   appendFileSync(project.paths.hooksLog, `${lines.join("\n")}\n`);
 }
 
+const INSTALL_ARGS = ["install", "--host", "claude", "--skip-probe", "--skip-self-test"] as const;
+/** The build under test for the version checks: pinned, so the assertions do not move with package.json. */
+const RUNNING = "0.6.0-rc.4";
+const AT_NOW: RunHmOptions = { clock: () => NOW, seams: { nowMs: () => NOW_MS } };
+
+/** A package directory whose package.json carries `version`; passed as `packageRoot`, it is what `hm` reports as the running version. */
+function packageRootAt(version: string): string {
+  const dir = join(project.root, "..", `pkg-${version}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "harness-memory", version }), "utf8");
+  return dir;
+}
+
+/** `hm install` as build `version`: the manifest and `meta.installed_version` record it. */
+async function installAs(version: string): Promise<void> {
+  const result = await runHm(project, [...INSTALL_ARGS], { packageRoot: packageRootAt(version) });
+  expect(result.code).toBe(0);
+}
+
+/**
+ * What a 0.6.0-rc.1 install left behind: `autonomy_level: standard`, no `extraction.auto_activate_types`, a manifest stamped
+ * `version`. `node` and `hook_script` must exist (`install.node` / `install.hook_script` would otherwise FAIL and doctor exit 1).
+ */
+function seedPreviousInstall(version: string, events: string[] = []): void {
+  mkdirSync(project.paths.dir, { recursive: true });
+  writeFileSync(project.paths.config, `${JSON.stringify({ schema: "config.v1", autonomy_level: "standard", extraction: { provider: "auto" } }, null, 2)}\n`, "utf8");
+  writeManifest(project.paths.manifest, {
+    schema: "install-manifest.v1",
+    version,
+    installed_at: "2026-11-01T00:00:00.000Z",
+    host: "claude",
+    scope: "project",
+    root: project.root,
+    node: stableExecPath(),
+    hook_script: project.hookScript,
+    hook_form: "exec",
+    shell: null,
+    settings_file: join(project.root, ".claude", "settings.local.json"),
+    events,
+    claude_version: null,
+    git_exclude: null,
+    files: [],
+  });
+}
+
+/** Claude Code's auto-memory directory of this project (index only), which `detectAutoMemory` finds under CLAUDE_CONFIG_DIR. */
+function seedAutoMemory(): void {
+  const dir = join(project.configDir, "projects", projectSlug(project.root), "memory");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "MEMORY.md"), "# Memory index\n", "utf8");
+}
+
 describe("hm status", () => {
   test("prints the one-line summary from the database, the hooks log and the worker log", async () => {
     await install();
@@ -117,6 +170,34 @@ describe("hm status", () => {
     expect(report.user_version).toBe(9);
     expect(report.counts).toBeNull();
     expect(report.line).toContain("migration pending");
+  });
+
+  test("exposes the versions in --json and appends `upgrade: run hm install` when the recorded install is older than this build", async () => {
+    seedPreviousInstall("0.6.0-rc.1");
+    await seedDatabase();
+    const json = await runHm(project, ["status", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(json.code).toBe(0);
+    expect(json.json<StatusReport>().version).toEqual({ running: RUNNING, manifest: "0.6.0-rc.1", installed: null });
+    const text = await runHm(project, ["status"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(text.code).toBe(0);
+    expect(text.stdout.split("\n")[0]).toBe("active 2 (auto 0) | candidates 1 | proposals 0 | queue 0 | last extraction 1h ago ok | probe none | snapshot fresh | p95 - | upgrade: run hm install");
+
+    // RF3: an unparsable manifest version (meta.installed_version still null) shows in the json but is never a reason for the suffix.
+    seedPreviousInstall("0.6.0.1");
+    const garbage = await runHm(project, ["status", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(garbage.code).toBe(0);
+    expect(garbage.json<StatusReport>().version.manifest).toBe("0.6.0.1");
+    expect(garbage.json<StatusReport>().line).not.toContain("upgrade");
+
+    // Same build: no suffix. A newer recorded install: no suffix either (doctor carries that warning), the versions still show.
+    await installAs(RUNNING);
+    const equal = await runHm(project, ["status", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(equal.json<StatusReport>().version).toEqual({ running: RUNNING, manifest: RUNNING, installed: RUNNING });
+    expect(equal.json<StatusReport>().line).not.toContain("upgrade");
+    await installAs("0.6.0-rc.5");
+    const newer = await runHm(project, ["status", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(newer.json<StatusReport>().version).toEqual({ running: RUNNING, manifest: "0.6.0-rc.5", installed: "0.6.0-rc.5" });
+    expect(newer.json<StatusReport>().line).not.toContain("upgrade");
   });
 });
 
@@ -267,5 +348,116 @@ describe("hm doctor", () => {
     expect(checkOf(report, "install.manifest").status).toBe("fail");
     expect(checkOf(report, "db.file").status).toBe("fail");
     expect(report.self_test?.ok).toBe(true);
+  });
+
+  test("install.version warns when the recorded install is older than this build and lists what `hm install` would change", async () => {
+    seedPreviousInstall("0.6.0-rc.1");
+    await seedDatabase();
+    seedAutoMemory();
+    const result = await runHm(project, ["doctor", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(result.code).toBe(0);
+    const check = checkOf(result.json<DoctorReport>(), "install.version");
+    expect(check.status).toBe("warn");
+    expect(check.summary).toBe("installed 0.6.0-rc.1, running 0.6.0-rc.4: run `hm install --host claude`");
+    expect(check.detail).toEqual(["autonomy_level standard → full", 'extraction.auto_activate_types → ["pitfall","policy","workflow"] (auto-memory detected)']);
+    const text = await runHm(project, ["doctor"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(text.code).toBe(0);
+    expect(text.stdout).toContain("WARN  install.version");
+    expect(text.stdout).toContain("autonomy_level standard → full");
+
+    // A database behind the schema adds the migration line; a manifest event missing from the settings file adds the hook line.
+    copyFileSync(LEGACY_FIXTURES.v9, project.paths.db);
+    seedPreviousInstall("0.6.0-rc.1", ["PreToolUse"]);
+    const pending = await runHm(project, ["doctor", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(checkOf(pending.json<DoctorReport>(), "install.version").detail).toEqual([
+      "autonomy_level standard → full",
+      'extraction.auto_activate_types → ["pitfall","policy","workflow"] (auto-memory detected)',
+      "schema v9 → v24",
+      "hook registration differs (1 event)",
+    ]);
+  });
+
+  test("install.version: the rc.3 → rc.4 upgrade with a complete config, no auto-memory and a current schema warns with an empty detail — no blank detail line, the next line is install.settings (final review CLI-6)", async () => {
+    seedPreviousInstall("0.6.0-rc.3");
+    writeFileSync(project.paths.config, `${JSON.stringify({ schema: "config.v1", autonomy_level: "full", extraction: { provider: "auto", auto_activate_types: ["pitfall", "policy", "workflow"] } }, null, 2)}\n`, "utf8");
+    await seedDatabase();
+    const result = await runHm(project, ["doctor", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(result.code).toBe(0);
+    const check = checkOf(result.json<DoctorReport>(), "install.version");
+    expect(check).toMatchObject({ status: "warn", summary: "installed 0.6.0-rc.3, running 0.6.0-rc.4: run `hm install --host claude`" });
+    expect(check.detail).toEqual([]);
+    const text = await runHm(project, ["doctor"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(text.code).toBe(0);
+    const lines = text.stdout.split("\n");
+    const at = lines.findIndex((line) => line.includes("WARN  install.version"));
+    expect(at).toBeGreaterThan(-1);
+    expect(lines[at]).toContain("run `hm install --host claude`");
+    expect(lines[at + 1]).toContain("install.settings");
+  });
+
+  test("install.version: meta.installed_version beats the manifest; a newer recorded install warns with its own text; equal is ok", async () => {
+    await installAs("0.6.0-rc.5");
+    const newer = await runHm(project, ["doctor", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(newer.code).toBe(0);
+    expect(checkOf(newer.json<DoctorReport>(), "install.version")).toEqual({ id: "install.version", status: "warn", summary: "installed 0.6.0-rc.5, running 0.6.0-rc.4: the recorded hooks and schema are ahead of this build" });
+    // The manifest now claims this build while meta still says rc.5: meta wins.
+    const manifest = JSON.parse(readFileSync(project.paths.manifest, "utf8")) as InstallManifest;
+    writeManifest(project.paths.manifest, { ...manifest, version: RUNNING });
+    const metaWins = await runHm(project, ["doctor", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(checkOf(metaWins.json<DoctorReport>(), "install.version").summary).toBe("installed 0.6.0-rc.5, running 0.6.0-rc.4: the recorded hooks and schema are ahead of this build");
+
+    await installAs(RUNNING);
+    const equal = await runHm(project, ["doctor", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(checkOf(equal.json<DoctorReport>(), "install.version")).toEqual({ id: "install.version", status: "ok", summary: "installed 0.6.0-rc.4 matches the running package" });
+  });
+
+  test("install.version is absent when the installed version is unknown (no manifest, no installed_version) or unparsable (RF3), or the running version is unknown", async () => {
+    await seedDatabase();
+    const noManifest = await runHm(project, ["doctor", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(noManifest.json<DoctorReport>().checks.some((check) => check.id === "install.version")).toBe(false);
+    // A four-part version the install never wrote: no check, no exception, exit 0.
+    seedPreviousInstall("0.6.0.1");
+    const fourPart = await runHm(project, ["doctor", "--json"], { ...AT_NOW, packageRoot: packageRootAt(RUNNING) });
+    expect(fourPart.code).toBe(0);
+    expect(fourPart.json<DoctorReport>().checks.some((check) => check.id === "install.version")).toBe(false);
+    seedPreviousInstall("0.6.0-rc.1");
+    const unknownRunning = await runHm(project, ["doctor", "--json"], { ...AT_NOW, packageRoot: null });
+    expect(unknownRunning.json<DoctorReport>().checks.some((check) => check.id === "install.version")).toBe(false);
+  });
+
+  test("config.auto_activate_types warns when the effective allow-list is empty and when the file names unknown types (a dropped name, or only unknown names with the default in effect)", async () => {
+    await install();
+    const fresh = await runHm(project, ["doctor", "--json"], AT_NOW);
+    expect(fresh.json<DoctorReport>().checks.some((check) => check.id === "config.auto_activate_types")).toBe(false);
+    const config = JSON.parse(readFileSync(project.paths.config, "utf8")) as Record<string, unknown>;
+    const extraction = (config.extraction ?? {}) as Record<string, unknown>;
+    const withList = (list: unknown) => writeFileSync(project.paths.config, `${JSON.stringify({ ...config, extraction: { ...extraction, auto_activate_types: list } }, null, 2)}\n`);
+    withList([]);
+    const empty = await runHm(project, ["doctor", "--json"], AT_NOW);
+    expect(empty.code).toBe(0);
+    expect(checkOf(empty.json<DoctorReport>(), "config.auto_activate_types")).toEqual({ id: "config.auto_activate_types", status: "warn", summary: "extraction.auto_activate_types is empty — nothing auto-activates" });
+    // Only unknown names fall back to the default list (pickEnumList): the file says one thing, every type auto-activates — say so (final review LIFE-1 / CLI-4).
+    withList(["bogus"]);
+    const typo = await runHm(project, ["doctor", "--json"], AT_NOW);
+    expect(typo.code).toBe(0);
+    expect(checkOf(typo.json<DoctorReport>(), "config.auto_activate_types")).toEqual({
+      id: "config.auto_activate_types",
+      status: "warn",
+      summary: "extraction.auto_activate_types: only unknown names (bogus): the default (all five) is in effect",
+    });
+    // A partial typo silently loses one type: the dropped names and the list in effect are named.
+    withList(["pitfall", "policy", "workflw"]);
+    const partial = await runHm(project, ["doctor", "--json"], AT_NOW);
+    expect(checkOf(partial.json<DoctorReport>(), "config.auto_activate_types")).toEqual({
+      id: "config.auto_activate_types",
+      status: "warn",
+      summary: "extraction.auto_activate_types: unknown names dropped (workflw); effective list pitfall, policy",
+    });
+    const text = await runHm(project, ["doctor"], AT_NOW);
+    expect(text.stdout).toContain("WARN  config.auto_activate_types");
+    expect(text.stdout).toContain("unknown names dropped (workflw); effective list pitfall, policy");
+    // A correct explicit list, and a non-array value (the loader's default applies, nothing was dropped): no check.
+    withList(["pitfall", "policy"]);
+    expect((await runHm(project, ["doctor", "--json"], AT_NOW)).json<DoctorReport>().checks.some((check) => check.id === "config.auto_activate_types")).toBe(false);
   });
 });

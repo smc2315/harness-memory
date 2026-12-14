@@ -8,13 +8,18 @@ import { basename, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { runHook, spawnedByWorker, WORKER_PID_MAX_AGE_MS, type HookResult } from "../src/adapters/hook-core";
+import { runHook, spawnedByWorker, summarizeHookResult, WORKER_PID_MAX_AGE_MS, type HookResult } from "../src/adapters/hook-core";
+import type { BeforeModelDiagnostics } from "../src/activation/before-model";
+import { formatHookLogLine } from "../src/adapters/hook-io";
+import { parseHookLogLine } from "../src/cli/lib/hooks-log";
 import { normalizeClaudeCode, renderClaudeCode } from "../src/adapters/hosts/claude-code";
 import type { EpisodeDescriptor } from "../src/core/episode-types";
 import type { ClaudeCodeHookStdin, NormalizedHookInput } from "../src/core/hook-types";
-import type { FiredLine, PromptLine, ToolFailLine, ToolOkLine } from "../src/core/ledger-types";
+import { LEDGER_LIMITS, type FiredLine, type PromptLine, type ToolFailLine, type ToolOkLine } from "../src/core/ledger-types";
 import { episodeId } from "../src/core/ids";
+import { appendLedgerLine } from "../src/dream/ledger";
 import { main } from "../src/hook";
+import { assistantLine } from "./helpers/ledger-fixture";
 import {
   bashStdin,
   claudeStdin,
@@ -251,6 +256,76 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
     }
   });
 
+  test("advise cooldown (rc.4 §1.4): an auto advise row fires once per advise_repeat_hours per session — the repeat leaves no fired line and no fired entry, the row is delivered again after the window and once the fire has left the 256 KiB tail", async () => {
+    const cooledPitfall = fixtureMemory({
+      id: "99999999-cooled-pitfall",
+      type: "pitfall",
+      authority: "auto",
+      enforcement: "advise",
+      knowledge_kind: "correction",
+      summary: "Rebase onto origin/main before opening the merge request",
+      details: "The branch protection rejects merge commits.",
+      signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git rebase" },
+      lifecycle_triggers: ["before_tool"],
+    });
+    const own = createHarnessFixture({ memories: [cooledPitfall, adviseWorkflow] });
+    const FIVE_HOURS_LATER = new Date(Date.parse(FIXTURE_NOW) + 5 * 60 * 60 * 1000).toISOString(); // 2026-11-08T17:00:00.000Z
+    const nowRuntime = recordingRuntime(own).runtime;
+    const laterRuntime = recordingRuntime(own, { now: FIVE_HOURS_LATER }).runtime;
+    const runWith = async (runtime: typeof nowRuntime, stdin: ClaudeCodeHookStdin): Promise<HookResult> => {
+      const input = normalize(stdin);
+      return runHook(input.event, input, runtime);
+    };
+    const firedLines = (): FiredLine[] => own.readLedger().filter((line): line is FiredLine => line.kind === "fired");
+    try {
+      // Turn 1: the first fire is delivered as context and leaves a fired line stamped with the hook's clock.
+      await runWith(nowRuntime, claudeStdin(own, "UserPromptSubmit", { prompt: "rebase the branch", prompt_id: "p-c1" }));
+      const first = await runWith(nowRuntime, bashStdin(own, "git rebase origin/main"));
+      expect([first.decision, first.enforcement, first.activated]).toEqual(["none", "advise", [cooledPitfall.id]]);
+      expect(firedLines()).toHaveLength(1);
+      expect(firedLines()[0]).toMatchObject({ memory_ids: [cooledPitfall.id], enforcement: "advise", ts: FIXTURE_NOW, turn_key: "p-c1" });
+      await runWith(nowRuntime, claudeStdin(own, "Stop", { last_assistant_message: "Rebased.", stop_hook_active: false, prompt_id: "p-c1" }));
+
+      // Turn 2 at the same clock (inside the 4 h window): suppressed recently_fired — nothing appended, counted in suppressed=.
+      await runWith(nowRuntime, claudeStdin(own, "UserPromptSubmit", { prompt: "rebase again", prompt_id: "p-c2" }));
+      const repeat = await runWith(nowRuntime, bashStdin(own, "git rebase origin/main"));
+      expect([repeat.decision, repeat.enforcement, repeat.activated]).toEqual(["none", null, []]);
+      expect(renderClaudeCode(repeat)).toEqual({});
+      expect(repeat.detail.suppressed).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: cooledPitfall.id, kind: "recently_fired", reason: `fired at ${FIXTURE_NOW}; repeats after 4 h` })])
+      );
+      expect(summarizeHookResult(repeat, 1).suppressed).toBe((repeat.detail.suppressed as unknown[]).length);
+      expect(firedLines()).toHaveLength(1);
+      await runWith(nowRuntime, claudeStdin(own, "PostToolUse", { tool_name: "Bash", tool_input: { command: "git rebase origin/main" }, tool_use_id: "toolu_rebase_2", tool_response: { stdout: "Successfully rebased", stderr: "" } }));
+      await runWith(nowRuntime, claudeStdin(own, "Stop", { last_assistant_message: "Rebased again.", stop_hook_active: false, prompt_id: "p-c2" }));
+      // The worker's fire roll-up reads descriptor.fired: the first turn carries the fire, the cooled turn carries nothing → fire_count unchanged.
+      const queue = own.readQueue() as EpisodeDescriptor[];
+      expect(queue.find((descriptor) => descriptor.turn_key === "p-c1")?.fired).toEqual([{ memory_id: cooledPitfall.id, enforcement: "advise", outcome: "none", tool: "bash" }]);
+      expect(queue.find((descriptor) => descriptor.turn_key === "p-c2")?.fired).toEqual([]);
+
+      // Turn 3, five hours later: the window has passed → delivered again, a second fired line.
+      await runWith(laterRuntime, claudeStdin(own, "UserPromptSubmit", { prompt: "rebase once more", prompt_id: "p-c3" }));
+      const later = await runWith(laterRuntime, bashStdin(own, "git rebase origin/main"));
+      expect([later.decision, later.enforcement, later.activated]).toEqual(["none", "advise", [cooledPitfall.id]]);
+      expect(firedLines()).toHaveLength(2);
+      await runWith(laterRuntime, claudeStdin(own, "Stop", { last_assistant_message: "Done.", stop_hook_active: false, prompt_id: "p-c3" }));
+
+      // Tail bound: more than LEDGER_LIMITS.tail_read_bytes of ledger after the last fire pushes it out of the
+      // pre-tool tail → the row fires again at the same clock (never less than today's behaviour).
+      const beforeFiller = readFileSync(own.ledgerPath()).length;
+      for (let index = 0; index < 140; index += 1) {
+        appendLedgerLine(own.ledgerPath(), assistantLine("x".repeat(2_000), { turn_key: "p-c3", seq: 100_000 + index, ts: FIVE_HOURS_LATER }));
+      }
+      expect(readFileSync(own.ledgerPath()).length - beforeFiller).toBeGreaterThan(LEDGER_LIMITS.tail_read_bytes);
+      await runWith(laterRuntime, claudeStdin(own, "UserPromptSubmit", { prompt: "and again", prompt_id: "p-c4" }));
+      const beyondTail = await runWith(laterRuntime, bashStdin(own, "git rebase origin/main"));
+      expect(beyondTail.activated).toEqual([cooledPitfall.id]);
+      expect(firedLines()).toHaveLength(3);
+    } finally {
+      own.cleanup();
+    }
+  });
+
   test("bypassPermissions downgrades confirm to soft_deny with delivery before_downgraded", async () => {
     const result = await run(writeStdin(fixture, "config/.env.local", "X=1", { permission_mode: "bypassPermissions" }));
     expect(result.decision).toBe("deny");
@@ -322,6 +397,25 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
     const again = await run(claudeStdin(fixture, "Stop", { last_assistant_message: "Done.", stop_hook_active: true, prompt_id: "p-2" }));
     expect(again.status).toBe("skipped:empty_segment");
     expect(fixture.queueFiles()).toHaveLength(1);
+  });
+
+  test("0.6.0-rc.4 §2: a grant prompt is recorded with grant=1 and closes into an episode flagged grant; a plain prompt carries grant=0", async () => {
+    await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "아니, 그 토큰 써도 돼. 대신 prod에는 쓰지 마.", prompt_id: "p-g1" }));
+    const stop = await run(claudeStdin(fixture, "Stop", { last_assistant_message: "Using the token outside prod.", prompt_id: "p-g1" }));
+    expect(stop.status).toBe("ok");
+    const descriptor = (fixture.readQueue() as EpisodeDescriptor[]).find((entry) => entry.id === stop.episodeId)!;
+    expect(descriptor.flags).toEqual({ correction: 1, grant: 1 });
+    // The grant adds no weight: the bare correction cue (`대신`) alone makes the turn extractable at 1.
+    expect(descriptor.evidence_weight).toBe(1);
+    expect(stop.spawned).toEqual(["extract"]);
+
+    const plain = await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "run the tests", prompt_id: "p-g2" }));
+    expect(plain.detail.grant).toBe(0);
+    const promptLines = fixture.readLedger().filter((line): line is PromptLine => line.kind === "prompt");
+    expect(promptLines.map((line) => [line.turn_key, line.correction, line.remember, line.grant])).toEqual([
+      ["p-g1", 1, 0, 1],
+      ["p-g2", 0, 0, 0],
+    ]);
   });
 
   test("a prompt after a failed tool closes the previous turn as interrupted and flags correction", async () => {
@@ -585,6 +679,25 @@ describe("hook core (in-process, synthetic Claude Code stdin)", () => {
     const unscoped = await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "how should I prepare statements?", prompt_id: "p-7" }));
     expect(unscoped.activated).not.toContain(scopedConvention.id);
     expect(unscoped.detail.suppressed).toEqual(expect.arrayContaining([expect.objectContaining({ id: scopedConvention.id, kind: "scope_mismatch" })]));
+  });
+
+  test("before_model: result.detail carries per-hit diagnostics (activated, near_misses); the hooks.log summary line still parses", async () => {
+    const korean = await run(claudeStdin(fixture, "UserPromptSubmit", { prompt: "테스트 전에 시드 스크립트를 먼저 실행해야 해?", prompt_id: "p-14" }));
+    expect(korean.activated).toContain(seedPitfall.id);
+    const activated = korean.detail.activated as BeforeModelDiagnostics["activated"];
+    const seed = activated.find((entry) => entry.id === seedPitfall.id)!;
+    expect(seed.source).toBe("lexical");
+    expect(seed.lexical_norm).toBeGreaterThanOrEqual(0.35);
+    expect(seed.lexical_raw).toBeGreaterThan(seed.lexical_norm!);
+    expect([...seed.query_terms].sort()).toEqual(["스크립트", "시드", "테스트"]);
+    const misses = korean.detail.near_misses as BeforeModelDiagnostics["near_misses"];
+    expect(misses.length).toBeLessThanOrEqual(3);
+    for (const miss of misses) {
+      expect(["retrieval_miss", "low_coverage"]).toContain(miss.kind);
+      expect(typeof miss.lexical_norm).toBe("number");
+    }
+    const line = formatHookLogLine(summarizeHookResult(korean, 5), FIXTURE_NOW);
+    expect(parseHookLogLine(line)).toMatchObject({ event: "prompt", activated: korean.activated.length, suppressed: korean.suppressed, status: "ok" });
   });
 
   test("before_model consumes the worker notify file into a systemMessage and uses the dense client when configured", async () => {

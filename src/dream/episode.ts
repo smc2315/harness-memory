@@ -13,14 +13,15 @@ import {
   type FiredEntry,
 } from "../core/episode-types";
 import { episodeId } from "../core/ids";
-import type { AssistantLine, FiredLine, LedgerLine, PromptLine, ToolFailLine, ToolOkLine } from "../core/ledger-types";
-import { detectCorrection as detectCorrectionText, detectDecisionMarker, detectRemember } from "../core/signals";
+import { LEDGER_LIMITS, type AssistantLine, type FiredLine, type LedgerLine, type PromptLine, type ToolFailLine, type ToolOkLine } from "../core/ledger-types";
+import { detectCorrection as detectCorrectionText, detectDecisionMarker, detectPermissionGrant, detectRemember } from "../core/signals";
 import type { CanonicalTool, CloseReason, FiredOutcome, Host } from "../core/vocabulary";
 import { failureKeyOf } from "./ledger";
 
 export const MAX_EPISODE_SCOPE_REFS = 50;
 export const CONTEXT_REF_LINES = 12;
-const CONTEXT_FIELD_CHARS = 200;
+/** 0.6.0-rc.4 §1.2: a `(prev)` field renders at the ledger's digest cap (500), so the extractor sees the text V13 checks. */
+const CONTEXT_FIELD_CHARS = LEDGER_LIMITS.input_digest;
 
 export interface BuildEpisodeInput {
   host: Host;
@@ -65,6 +66,33 @@ function entryKey(entry: FailureSignatureEntry): string {
 function oneLine(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+}
+
+/** rc.4 §4.1: the digest comparison of a transient retry — trimmed, inner whitespace collapsed, otherwise literal. */
+export function normalizeDigest(text: string): string {
+  return text.trim().replace(/\s+/g, " ");
+}
+
+/**
+ * Tool families whose ledger `input_digest` is the target path, not the call (`pickTarget` → `inputDigestFor`,
+ * src/adapters/hook-core.ts): two Edits of one file carry the same digest whatever their old / new strings.
+ */
+const PATH_DIGEST_TOOLS: ReadonlySet<string> = new Set(["edit", "write", "read", "glob", "grep"]);
+
+/**
+ * rc.4 §4.1: `ok` re-ran the command of `fail` unchanged — whitespace-normalized digest equality (literal, never
+ * `canonicalizeCommand`, which would call `npm test` → `pnpm test` a retry), neither digest clipped at the ledger
+ * cap (`LEDGER_LIMITS.input_digest`: a digest of that length may have been cut), and a non-empty digest (review
+ * focus 2: two empty digests are "identical" but say nothing — such a pair keeps its ordinary weight). Judged only
+ * for tools whose digest is the call (bash command, fetch url, mcp / task / other JSON input): a path-digest tool's
+ * failed Edit followed by a successful Edit of the same file is a changed call by construction, never a retry
+ * (final review BIRTH-1).
+ */
+function isUnchangedRetry(fail: ToolFailLine, ok: ToolOkLine): boolean {
+  if (PATH_DIGEST_TOOLS.has(fail.tool)) return false;
+  if (fail.input_digest.length >= LEDGER_LIMITS.input_digest || ok.input_digest.length >= LEDGER_LIMITS.input_digest) return false;
+  const failed = normalizeDigest(fail.input_digest);
+  return failed.length > 0 && failed === normalizeDigest(ok.input_digest);
 }
 
 /**
@@ -115,6 +143,15 @@ export function renderContextRef(lines: readonly LedgerLine[]): string | null {
 export function buildEpisodeDescriptor(input: BuildEpisodeInput): EpisodeDescriptor {
   const lines = input.includeAgentLines === true ? [...input.lines] : input.lines.filter((line) => !hasAgent(line));
   const id = episodeId(input.host, input.sessionId, input.turnKey, input.segment);
+  // §4.1 "no tool_ok / tool_fail line lies between": judged over every line of the segment, sub-agent lines included —
+  // they are filtered out of this descriptor below, but a sub-agent's work between a failure and its retry is work.
+  const previousToolOf = new Map<ToolLine, ToolLine | null>();
+  let cursor: ToolLine | null = null;
+  for (const line of input.lines) {
+    if (!isToolLine(line)) continue;
+    previousToolOf.set(line, cursor);
+    cursor = line;
+  }
 
   const promptLine = lines.find((line): line is PromptLine => line.kind === "prompt");
   const assistantLines = lines.filter((line): line is AssistantLine => line.kind === "assistant");
@@ -152,10 +189,17 @@ export function buildEpisodeDescriptor(input: BuildEpisodeInput): EpisodeDescrip
       }
     } else {
       const key = failureKeyOf(line);
+      const previousTool = previousToolOf.get(line) ?? null;
       for (const entry of failures) {
         if (entry.resolved_seq !== null) continue;
         if ((line.resolution_of !== null && line.resolution_of === entry.sig) || entryKey(entry) === key) {
           entry.resolved_seq = line.seq;
+          // §4.1: transient when the entry's tool_fail is the tool line right before this one in the whole segment
+          // (prompt, assistant and fired lines may lie between, no tool_ok / tool_fail — a sub-agent's included) and
+          // the command is unchanged.
+          if (previousTool !== null && previousTool.kind === "tool_fail" && previousTool.seq === entry.failed_seq && isUnchangedRetry(previousTool, line)) {
+            entry.transient = true;
+          }
         }
       }
     }
@@ -167,9 +211,12 @@ export function buildEpisodeDescriptor(input: BuildEpisodeInput): EpisodeDescrip
     flags.correction = 1;
   }
   if (promptLine?.remember === 1 || (promptLine !== undefined && detectRemember(promptLine.text))) flags.remember = 1;
+  // 0.6.0-rc.4 §2: the prompt hook's flag, or the lexicon over a line written before the field existed (as for remember).
+  if (promptLine?.grant === 1 || (promptLine !== undefined && detectPermissionGrant(promptLine.text))) flags.grant = 1;
   if (lastAssistant !== null && detectDecisionMarker(lastAssistant)) flags.decision = 1;
   if (failures.length > 0) flags.failure = 1;
   if (failures.some((entry) => entry.resolved_seq !== null)) flags.resolution = 1;
+  if (failures.some((entry) => entry.transient === true)) flags.transient_retry = 1;
 
   const fired: FiredEntry[] = [];
   lines.forEach((line, index) => {

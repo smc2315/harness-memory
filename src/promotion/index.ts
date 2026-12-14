@@ -1,8 +1,9 @@
 // v0.6 promotion: the status state machine and TTL/revalidation math. The v0.5 auto-promoter
 // (runAutoPromotionCycle / demoteOnContradiction) was retired; tiering is decided by decideTier
 // (authority.ts, Phase A3) and applied through transitionMemory.
-// authority.ts duplicates baseTtlDays/addDays on purpose (pure module, no A2 dependency); the
-// barrel exports the revalidate.ts copies of those two names.
+// Since 0.6.0-rc.4 baseTtlDays / tierTtlDays / trustMultiplier are defined once in src/core/ttl.ts (the hook
+// bundle's scorer reads them without the repository); authority.ts and revalidate.ts re-export them, so the
+// barrel's names below are core's. addDays stays defined in both modules (pure, no shared dependency).
 export {
   ACTIVATION_MIN_CONFIDENCE,
   ACTIVATION_MIN_EVIDENCE,
@@ -15,6 +16,7 @@ export {
   enforcementDefault,
   isReachableTrigger,
   tierTtlDays,
+  typeDisabled,
   type DecideTierInput,
   type DecideTierMemory,
   type EnforcementDefaultInput,

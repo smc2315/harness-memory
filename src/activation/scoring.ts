@@ -5,7 +5,7 @@
  */
 
 import type { SnapshotMemory } from "../core/snapshot-types";
-import { trustMultiplier } from "../promotion/revalidate";
+import { trustMultiplier } from "../core/ttl";
 
 export { trustMultiplier };
 

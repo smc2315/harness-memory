@@ -103,6 +103,9 @@ export function canonicalizeHostTool(host: Host, hostToolName: string): HostTool
       const shellDialect: ShellDialect | null = lower === "bash" ? "bash" : lower === "powershell" ? "powershell" : null;
       return { canonical, shellDialect };
     }
+    // A canonical name is accepted too (`hm memory:why --tool fetch`, `--tool mcp:server/tool`), as the README promises;
+    // Claude Code's own tools are PascalCase, so no host tool collides with these spellings.
+    if (isCanonicalTool(lower)) return { canonical: lower, shellDialect: null };
     return { canonical: "other", shellDialect: null };
   }
 

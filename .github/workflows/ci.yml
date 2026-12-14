@@ -89,9 +89,11 @@ jobs:
       # below and keeps its own default. --testTimeout lifts vitest's 5 s per-test default for the tests that
       # spawn the CLI and hook processes (the dist smoke `hm install` alone takes ~2.4 s on a developer machine)
       # so runner load cannot time them out; tests that set their own timeout keep it.
+      # HM_PROMPT_LATENCY_BUDGET_MS relaxes the prompt-path p50 (default 40 ms) by the same factor: the prompt hook loads MiniSearch and the index on every call.
       - name: npm test
         env:
           HM_LATENCY_BUDGET_MS: "60"
+          HM_PROMPT_LATENCY_BUDGET_MS: "160"
         run: npm test -- --testTimeout=20000
 
       # --verbose prints every check (350 at HEAD), not only the failed ones, so a red scenario can be read from

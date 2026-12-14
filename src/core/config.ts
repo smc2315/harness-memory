@@ -7,8 +7,10 @@ import { readFileSync } from "node:fs";
 
 import {
   AUTONOMY_LEVELS,
+  MEMORY_TYPES,
   PROVIDERS,
   type AutonomyLevel,
+  type MemoryType,
   type ProviderName,
 } from "./vocabulary";
 
@@ -16,6 +18,27 @@ export interface TriggerBudget {
   max_items: number;
   max_bytes: number;
 }
+
+/**
+ * 0.6.0-rc.4 (design §5.2): the TTL day counts the promotion layer reads; the defaults are 0.6.0-rc.3's constants in
+ * src/promotion/authority.ts and src/promotion/revalidate.ts.
+ */
+export interface TtlConfig {
+  /** Auto-activated decision / architecture_constraint rows (KNOWLEDGE_TTL_DAYS). */
+  knowledge_days: number;
+  /** Correction / failure_resolution rows (CORRECTION_TTL_DAYS). */
+  correction_days: number;
+  /** Every other kind, and the base of the reinforce doubling ladder min(max_days, convention_days · 2^v) (TTL_BASE_DAYS). */
+  convention_days: number;
+  /** `task`-horizon rows, from activation, reinforce and fire alike (TASK_TTL_DAYS / TASK_HORIZON_TTL_DAYS). */
+  task_days: number;
+  /** A fire extends the TTL to last_fired_at + this (FIRE_TTL_EXTENSION_DAYS). */
+  fire_extension_days: number;
+  /** Ceiling of the reinforce ladder (TTL_MAX_DAYS); mergeConfig raises it to the largest base. */
+  max_days: number;
+}
+
+export const DEFAULT_TTL: TtlConfig = { knowledge_days: 30, correction_days: 30, convention_days: 7, task_days: 7, fire_extension_days: 14, max_days: 90 };
 
 export interface HarnessConfig {
   schema: "config.v1";
@@ -40,10 +63,21 @@ export interface HarnessConfig {
      * `autonomy_level` `shadow` disables the climb (auto rows never exceed advise); human rows are never touched.
      */
     auto_escalation: { enabled: boolean; sessions: number };
+    /**
+     * 0.6.0-rc.4 (design §1.4): an auto row at `advise` fires at most once per this many hours per session (read from
+     * the ledger tail); 0 disables the cooldown. A derived rule of a cooled row is withheld too; soft_deny / confirm /
+     * deny rows, human rows and manual policy rules are never cooled.
+     */
+    advise_repeat_hours: number;
   };
   before_model: TriggerBudget & {
     /** BM25 threshold for non-baseline rows (scope intersection is also required). */
     min_score: number;
+    /**
+     * 0.6.0-rc.4 (design §3.3): distinct query stems a lexical hit must match on a prompt of ≥ 3 content stems (an
+     * alias hit always passes; a 1–2-stem prompt needs an exact or alias match). 0 disables the coverage gate.
+     */
+    min_term_matches: number;
     /** `helper` = idle-exit embedding helper over a named pipe; `off` = lexical only. */
     dense: "helper" | "off";
     /** How long before_model waits for the helper's dense top-k before continuing lexical-only (ms). */
@@ -68,6 +102,12 @@ export interface HarnessConfig {
     max_auto_knowledge_activations_per_day: number;
     /** 0.6.0-rc.2: episodes eligible only through the decision marker (evidence 0) extracted per day; the rest skip with `decision_cap`. */
     decision_only_per_day: number;
+    /**
+     * 0.6.0-rc.4 (design §4.2): the types decideTier may activate automatically; a candidate of any other type stays
+     * `candidate(type_disabled)` under every level. Default all five; `[]` means nothing auto-activates; a list of
+     * unknown names only falls back to the default.
+     */
+    auto_activate_types: MemoryType[];
     timeout_ms: number;
     probe_timeout_ms: number;
     /** Lease duration for a queued episode taken by a worker. */
@@ -101,6 +141,8 @@ export interface HarnessConfig {
     candidate_days: number;
     proposal_days: number;
   };
+  /** 0.6.0-rc.4 (design §5.2): see TtlConfig. */
+  ttl: TtlConfig;
   log: {
     debug: boolean;
     max_bytes: number;
@@ -118,11 +160,13 @@ export const DEFAULT_CONFIG: HarnessConfig = {
     auto_enforcement_silent_write: "soft_deny",
     hard_policy: "confirm",
     auto_escalation: { enabled: true, sessions: 2 },
+    advise_repeat_hours: 4,
   },
   before_model: {
     max_items: 5,
     max_bytes: 3_072,
     min_score: 0.35,
+    min_term_matches: 2,
     dense: "helper",
     dense_timeout_ms: 80,
     recall: { max_items: 2, max_bytes: 1_024, min_score: 0.5 },
@@ -137,6 +181,7 @@ export const DEFAULT_CONFIG: HarnessConfig = {
     max_auto_activations_per_episode: 3,
     max_auto_knowledge_activations_per_day: 10,
     decision_only_per_day: 5,
+    auto_activate_types: [...MEMORY_TYPES],
     timeout_ms: 120_000,
     probe_timeout_ms: 20_000,
     lease_seconds: 180,
@@ -150,6 +195,7 @@ export const DEFAULT_CONFIG: HarnessConfig = {
   dream: { interval_hours: 6, full_sweep_per_run: 50 },
   recall: { enabled: false, keep_episodes: 300 },
   retention: { ledger_days: 14, raw_hours: 24, audit_days: 30, candidate_days: 45, proposal_days: 30 },
+  ttl: DEFAULT_TTL,
   log: { debug: false, max_bytes: 5 * 1024 * 1024, rotations: 3 },
 };
 
@@ -177,6 +223,34 @@ function pickBudget(value: unknown, fallback: TriggerBudget): TriggerBudget {
   };
 }
 
+/**
+ * 0.6.0-rc.4: a tolerant list of enum names — unknown members are dropped, a repeat keeps its first position, `[]` is a
+ * valid empty list; a non-empty list with no known name falls back to the default, because a typo must not switch a
+ * feature off silently.
+ */
+function pickEnumList<T extends string>(value: unknown, allowed: readonly T[], fallback: readonly T[]): T[] {
+  if (!Array.isArray(value)) return [...fallback];
+  const seen = new Set<string>();
+  const known: T[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || !(allowed as readonly string[]).includes(item) || seen.has(item)) continue;
+    seen.add(item);
+    known.push(item as T);
+  }
+  return value.length > 0 && known.length === 0 ? [...fallback] : known;
+}
+
+/** Each key through pickNumber (minimum 1 day); then max_days is raised to the largest base so the ladder's ceiling never sits below its floor. */
+function mergeTtl(value: Record<string, unknown>, base: TtlConfig): TtlConfig {
+  const knowledge_days = pickNumber(value.knowledge_days, base.knowledge_days, 1);
+  const correction_days = pickNumber(value.correction_days, base.correction_days, 1);
+  const convention_days = pickNumber(value.convention_days, base.convention_days, 1);
+  const task_days = pickNumber(value.task_days, base.task_days, 1);
+  const fire_extension_days = pickNumber(value.fire_extension_days, base.fire_extension_days, 1);
+  const max_days = Math.max(pickNumber(value.max_days, base.max_days, 1), knowledge_days, correction_days, convention_days, task_days);
+  return { knowledge_days, correction_days, convention_days, task_days, fire_extension_days, max_days };
+}
+
 export function mergeConfig(base: HarnessConfig, override: unknown): HarnessConfig {
   if (!isRecord(override)) return structuredClone(base);
   const beforeTool = isRecord(override.before_tool) ? override.before_tool : {};
@@ -188,6 +262,7 @@ export function mergeConfig(base: HarnessConfig, override: unknown): HarnessConf
   const recall = isRecord(override.recall) ? override.recall : {};
   const beforeModelRecall = isRecord(beforeModel.recall) ? beforeModel.recall : {};
   const retention = isRecord(override.retention) ? override.retention : {};
+  const ttl = isRecord(override.ttl) ? override.ttl : {};
   const log = isRecord(override.log) ? override.log : {};
 
   return {
@@ -202,10 +277,12 @@ export function mergeConfig(base: HarnessConfig, override: unknown): HarnessConf
         enabled: pickBoolean(autoEscalation.enabled, base.before_tool.auto_escalation.enabled),
         sessions: pickNumber(autoEscalation.sessions, base.before_tool.auto_escalation.sessions, 1),
       },
+      advise_repeat_hours: pickNumber(beforeTool.advise_repeat_hours, base.before_tool.advise_repeat_hours),
     },
     before_model: {
       ...pickBudget(override.before_model, base.before_model),
       min_score: pickNumber(beforeModel.min_score, base.before_model.min_score),
+      min_term_matches: pickNumber(beforeModel.min_term_matches, base.before_model.min_term_matches),
       dense: pickEnum(beforeModel.dense, ["helper", "off"] as const, base.before_model.dense),
       dense_timeout_ms: pickNumber(beforeModel.dense_timeout_ms, base.before_model.dense_timeout_ms, 1),
       recall: {
@@ -223,6 +300,7 @@ export function mergeConfig(base: HarnessConfig, override: unknown): HarnessConf
       max_auto_activations_per_episode: pickNumber(extraction.max_auto_activations_per_episode, base.extraction.max_auto_activations_per_episode),
       max_auto_knowledge_activations_per_day: pickNumber(extraction.max_auto_knowledge_activations_per_day, base.extraction.max_auto_knowledge_activations_per_day),
       decision_only_per_day: pickNumber(extraction.decision_only_per_day, base.extraction.decision_only_per_day),
+      auto_activate_types: pickEnumList(extraction.auto_activate_types, MEMORY_TYPES, base.extraction.auto_activate_types),
       timeout_ms: pickNumber(extraction.timeout_ms, base.extraction.timeout_ms, 1_000),
       probe_timeout_ms: pickNumber(extraction.probe_timeout_ms, base.extraction.probe_timeout_ms, 1_000),
       lease_seconds: pickNumber(extraction.lease_seconds, base.extraction.lease_seconds, 10),
@@ -248,6 +326,7 @@ export function mergeConfig(base: HarnessConfig, override: unknown): HarnessConf
       candidate_days: pickNumber(retention.candidate_days, base.retention.candidate_days, 1),
       proposal_days: pickNumber(retention.proposal_days, base.retention.proposal_days, 1),
     },
+    ttl: mergeTtl(ttl, base.ttl),
     log: {
       debug: pickBoolean(log.debug, base.log.debug),
       max_bytes: pickNumber(log.max_bytes, base.log.max_bytes, 1024),

@@ -216,11 +216,14 @@ describe("acquireDirLock", () => {
   });
 
   test("an orphan directory without owner.json is taken over only once it is old", async () => {
+    // "Old enough" has to be far below zero: NTFS stamps the directory with a finer, slightly later clock
+    // than Date.now(), so a fresh directory can look up to a few ms younger than "now" (age < -1 ms).
+    const ALWAYS_OLD = -60_000;
     mkdirSync(lockDir, { recursive: true });
     expect(inspectDirLock(lockDir, { staleMs: 60_000 }).state).toBe("held");
-    expect(inspectDirLock(lockDir, { staleMs: -1 }).state).toBe("stale");
+    expect(inspectDirLock(lockDir, { staleMs: ALWAYS_OLD }).state).toBe("stale");
 
-    const handle = await acquireDirLock(lockDir, { purpose: "me", waitMs: 0, now: () => T0, staleMs: -1 });
+    const handle = await acquireDirLock(lockDir, { purpose: "me", waitMs: 0, now: () => T0, staleMs: ALWAYS_OLD });
     expect(handle.takenOver).toBe(true);
     handle.release();
 
@@ -228,7 +231,7 @@ describe("acquireDirLock", () => {
     mkdirSync(lockDir, { recursive: true });
     writeFileSync(join(lockDir, LOCK_OWNER_FILE), '{"pid": 12');
     expect(inspectDirLock(lockDir, { staleMs: 60_000 }).state).toBe("held");
-    const again = await acquireDirLock(lockDir, { purpose: "me", waitMs: 0, now: () => T0, staleMs: -1 });
+    const again = await acquireDirLock(lockDir, { purpose: "me", waitMs: 0, now: () => T0, staleMs: ALWAYS_OLD });
     expect(again.takenOver).toBe(true);
     expect(readLockOwner(lockDir)?.purpose).toBe("me");
     expect(readdirSync(lockDir)).toEqual([LOCK_OWNER_FILE]);

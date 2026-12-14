@@ -128,7 +128,7 @@ async function decideOne(ctx: CommandContext, ref: string, accept: boolean, note
     (db, write) => {
       const proposal = resolveProposal(db, ref);
       if (proposal.status !== "open") throw new CliInputError(`proposal ${shortId(proposal.id)} is already ${proposal.status}`, { hint: "`hm proposals:list --all` shows decided proposals" });
-      return decideProposal(db, { proposalId: proposal.id, decidedBy: "human", accept, now: write.now, note });
+      return decideProposal(db, { proposalId: proposal.id, decidedBy: "human", accept, now: write.now, note, ttl: ctx.config.ttl });
     }
   );
   return { accept, decisions: [decisionView(value)] };
@@ -140,7 +140,7 @@ async function decideAllOfKind(ctx: CommandContext, kind: ProposalKind, accept: 
     { purpose: `proposals:${accept ? "accept" : "reject"}:all`, kind: "decision", subject: `all:${kind}`, opId: (_decisions, now) => `decision:all:${kind}:${now}` },
     (db, write) => {
       const open = new ProposalRepository(db).listOpen({ kind });
-      return open.map((proposal) => decideProposal(db, { proposalId: proposal.id, decidedBy: "human", accept, now: write.now, note }));
+      return open.map((proposal) => decideProposal(db, { proposalId: proposal.id, decidedBy: "human", accept, now: write.now, note, ttl: ctx.config.ttl }));
     },
     (decisions) => decisions.length === 0
   );

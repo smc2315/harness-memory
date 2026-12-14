@@ -9,7 +9,8 @@
  */
 
 import { toolGlobFamilies } from "../activation/tool-vocabulary";
-import type { HarnessConfig } from "../core/config";
+import { DEFAULT_TTL, type HarnessConfig, type TtlConfig } from "../core/config";
+import { tierTtlDays } from "../core/ttl";
 import {
   PRE_TOOL_HOOKED_FAMILIES,
   isGlobalScope,
@@ -38,26 +39,16 @@ export const FULL_ACTIVATION_MIN_EVIDENCE = 1;
 export const FULL_DECISION_MARKER_EVIDENCE = 1;
 /** 0.6.0-rc.2 (design §3 rule 1): evidence score a silent-write row needs to be born at `before_tool.auto_enforcement_silent_write`. */
 export const SILENT_WRITE_MIN_EVIDENCE = 2;
-/** TTL of an auto-activated decision / architecture_constraint row (0.6.0-rc.2 `full`): reviewed by expiry, not by a human. */
-export const KNOWLEDGE_TTL_DAYS = 30;
-/** TTL of a `task`-horizon row (design §2): knowledge about the current task's state, whatever its type or kind. */
-export const TASK_TTL_DAYS = 7;
-
-/** Same numbers as src/promotion/revalidate.ts (kept duplicated so this module does not depend on the A2 layer). */
-export function baseTtlDays(kind: KnowledgeKind | null | undefined): number {
-  return kind === "correction" || kind === "failure_resolution" ? 30 : 7;
-}
+/** 0.6.0-rc.3's TTL of an auto-activated decision / architecture_constraint row; since 0.6.0-rc.4 the live value is `config.ttl.knowledge_days`. */
+export const KNOWLEDGE_TTL_DAYS = DEFAULT_TTL.knowledge_days;
+/** 0.6.0-rc.3's TTL of a `task`-horizon row; since 0.6.0-rc.4 the live value is `config.ttl.task_days`. */
+export const TASK_TTL_DAYS = DEFAULT_TTL.task_days;
 
 /**
- * TTL (days) decideTier gives a row it activates: horizon `task` → TASK_TTL_DAYS whatever the type; decision /
- * architecture_constraint → KNOWLEDGE_TTL_DAYS; everything else → baseTtlDays(kind). `revalidate_after` is half of
- * it. A null / undefined horizon is unknown and read as durable (rows from before migration 023).
+ * The TTL day counts live in the dependency-free src/core/ttl.ts since 0.6.0-rc.4 (the hook-side scorer shares them);
+ * re-exported here so `import { tierTtlDays } from "./authority"` keeps working for the promotion layer and its tests.
  */
-export function tierTtlDays(kind: KnowledgeKind | null | undefined, horizon: Horizon | null | undefined, type: MemoryType): number {
-  if (horizon === "task") return TASK_TTL_DAYS;
-  if (type === "decision" || type === "architecture_constraint") return KNOWLEDGE_TTL_DAYS;
-  return baseTtlDays(kind);
-}
+export { baseTtlDays, tierTtlDays } from "../core/ttl";
 
 export function addDays(iso: string, days: number): string {
   const time = new Date(iso).getTime();
@@ -90,6 +81,8 @@ export interface EnforcementDefaultInput {
   horizon?: Horizon | null;
   /** Evidence score the row has at birth (sum of evidence_weight over its evidence episodes); default 0. */
   evidenceScore?: number;
+  /** 0.6.0-rc.4 §2: the fact is a permission grant (normalizeFact's `permission_grant`); the auto rules yield advise. */
+  grant?: boolean;
 }
 
 const STRONG_IMPORT_WORDING = /\b(?:never|must not|always|do not)\b|절대|반드시|항상/i;
@@ -98,6 +91,7 @@ const STRONG_IMPORT_WORDING = /\b(?:never|must not|always|do not)\b|절대|반�
  * | memory | authority | default |
  * | policy hard + signature; confirmed import rule with strong wording + signature | human | `before_tool.hard_policy` (confirm) |
  * | policy soft or no signature; import `--yes` and other imports | human | advise |
+ * | permission grant (normalizeFact relabel permission_grant, 0.6.0-rc.4 §2), whatever else holds | auto | advise |
  * | horizon `task`, whatever else holds | auto | advise (design §2: the current task's state never exceeds advise through the auto rules) |
  * | pitfall / policy + signature + V10 ok + signature_precision `mistake_exact` + side_effect `write` + knowledge_kind ∈ {correction, failure_resolution} + evidence_score ≥ 2 | auto | `before_tool.auto_enforcement_silent_write` (soft_deny by default: a mistake that succeeds silently, design §3 rule 1; `advise` turns the rule off and the row takes the next line) |
  * | pitfall + signature + knowledge_kind ∈ {correction, failure_resolution} + V10 ok | auto | `before_tool.auto_enforcement` (advise by default since A′; `soft_deny` stays selectable) |
@@ -125,6 +119,8 @@ export function enforcementDefault(input: EnforcementDefaultInput): Enforcement 
     return "advise";
   }
   // Auto rules. Knowledge about the current task's state is advisory however it was learned (design §2).
+  // 0.6.0-rc.4 §2: a permission grant advises — before rule 1, whose `policy` alternative the relabelled type would meet.
+  if (input.grant === true) return "advise";
   if (input.horizon === "task") return "advise";
   const correctionDerived = input.knowledgeKind === "correction" || input.knowledgeKind === "failure_resolution";
   // Rule 1 (design §3): a mistake that succeeds silently. `auto_enforcement_silent_write: "advise"` turns the rule
@@ -175,6 +171,8 @@ export interface DecideTierInput {
   /** `supersedes_memory_id` points at a live row or the row is an open proposal's candidate (§5.7 step 7). */
   isReplacementRow: boolean;
   now: string;
+  /** 0.6.0-rc.4 (design §5.2): the TTL day counts (`config.ttl`); required so no caller silently falls back to the defaults. */
+  ttl: TtlConfig;
   /** Scanner verdict on the stored text (defaults to true: the validator already rejected unsafe facts). */
   scanSafe?: boolean;
   /**
@@ -184,7 +182,7 @@ export interface DecideTierInput {
    * Ignored under `standard`, `shadow` and `off`, where those types are candidate `type`.
    */
   knowledgeCapsRemaining?: { day: number };
-  /** 0.6.0-rc.2: the row's horizon; null / omitted = unknown = durable. A `task` row gets the 7-day TTL (tierTtlDays). */
+  /** 0.6.0-rc.2: the row's horizon; null / omitted = unknown = durable. A `task` row gets the `ttl.task_days` TTL (tierTtlDays). */
   horizon?: Horizon | null;
   /**
    * 0.6.0-rc.3 (`full` only): the row's origin episode carried the decision marker (what the callers read with
@@ -194,10 +192,16 @@ export interface DecideTierInput {
    * stored evidence_score ≥ 2.
    */
   originDecisionMarker?: boolean;
+  /**
+   * 0.6.0-rc.4 (§4.2): the types the automatic path may activate (extraction.auto_activate_types). Omitted = all five.
+   * A type outside the list is candidate(`type_disabled`) under every level, checked right after the replacement
+   * check — so no activate_* proposal and no shadow audit row is produced for it either. `[]` disables every type.
+   */
+  allowedTypes?: readonly MemoryType[];
 }
 
-/** `knowledge_cap` (0.6.0-rc.2) is returned only under `full`; `type` (informational types wait for review) only under the other levels. */
-export type TierReason = "evidence" | "cap" | "type" | "replacement" | "autonomy" | "confidence" | "scope" | "trigger" | "security" | "knowledge_cap";
+/** `knowledge_cap` (0.6.0-rc.2) is returned only under `full`; `type` (informational types wait for review) only under the other levels. `type_disabled` (0.6.0-rc.4) is returned under every level for a type outside `allowedTypes`. */
+export type TierReason = "evidence" | "cap" | "type" | "replacement" | "autonomy" | "confidence" | "scope" | "trigger" | "security" | "knowledge_cap" | "type_disabled";
 
 export interface TierDecision {
   status: "active" | "candidate";
@@ -248,7 +252,7 @@ function activeDecision(now: string, ttlDays: number): TierDecision {
 
 /**
  * `full` (0.6.0-rc.2, design §1): no proposal is ever opened and `type` / `autonomy` are never returned.
- * Order: replacement row (checked by the caller) → scope valid → scanner → confidence → then by type:
+ * Order: replacement row and allow-list (both checked by the caller) → scope valid → scanner → confidence → then by type:
  *   - decision / architecture_constraint: knowledge cap (`knowledge_cap`) → active. No evidence or trigger
  *     requirement — the decision marker that made the episode eligible is their evidence.
  *   - pitfall / workflow / policy: trigger (signature or relevant_tools, and reachable) → evidence ≥ 1, where a
@@ -275,21 +279,28 @@ function decideTierFull(input: DecideTierInput): TierDecision {
     if (evidence < FULL_ACTIVATION_MIN_EVIDENCE) return { status: "candidate", reason: "evidence" };
     if (input.capsRemaining.episode <= 0 || input.capsRemaining.day <= 0) return { status: "candidate", reason: "cap" };
   }
-  return activeDecision(input.now, tierTtlDays(input.knowledgeKind, input.horizon, memory.type));
+  return activeDecision(input.now, tierTtlDays(input.knowledgeKind, input.horizon, memory.type, input.ttl));
+}
+
+/** 0.6.0-rc.4 §4.2: the one spelling of the allow-list boundary — an omitted list means every type, `[]` disables every type. */
+export function typeDisabled(allowedTypes: readonly MemoryType[] | undefined, type: MemoryType): boolean {
+  return allowedTypes !== undefined && !allowedTypes.includes(type);
 }
 
 /**
- * §7.4 under `standard` (and its `shadow` dry run / `off`), evaluated in this order: replacement row → policy
- * (activate_policy proposal) → signature-less global scope (activate_global proposal) → decision /
- * architecture_constraint → autonomy off → scope, trigger, scanner, confidence, evidence ≥ 2, caps → active with
- * TTL (shadow autonomy reports `shadow`). Under `full` the replacement check is followed by decideTierFull, the only
- * reader of `originDecisionMarker`: this chain's bar is the stored evidence_score alone (rc.3 §1.1).
- * The TTL of an active row is tierTtlDays(kind, horizon, type) under every level: with the horizon unknown that is
- * baseTtlDays(kind), exactly the pre-rc.2 number.
+ * §7.4 under `standard` (and its `shadow` dry run / `off`), evaluated in this order: replacement row → allow-list
+ * (`type_disabled`, every level; 0.6.0-rc.4 §4.2) → policy (activate_policy proposal) → signature-less global scope
+ * (activate_global proposal) → decision / architecture_constraint → autonomy off → scope, trigger, scanner,
+ * confidence, evidence ≥ 2, caps → active with TTL (shadow autonomy reports `shadow`). Under `full` the replacement
+ * and allow-list checks are followed by decideTierFull, the only reader of `originDecisionMarker`: this chain's bar
+ * is the stored evidence_score alone (rc.3 §1.1).
+ * The TTL of an active row is tierTtlDays(kind, horizon, type, ttl) under every level: with the horizon unknown that is
+ * baseTtlDays(kind, ttl) — config.ttl's number (the rc.3 constants are its defaults, 0.6.0-rc.4 §5.2).
  */
 export function decideTier(input: DecideTierInput): TierDecision {
   const { memory } = input;
   if (input.isReplacementRow) return { status: "candidate", reason: "replacement" };
+  if (typeDisabled(input.allowedTypes, memory.type)) return { status: "candidate", reason: "type_disabled" };
   if (input.autonomyLevel === "full") return decideTierFull(input);
   if (memory.type === "policy") return { status: "candidate", reason: "type", proposal: "activate_policy" };
   if (!memory.hasSignature && isGlobalScope(memory.scopeGlob)) return { status: "candidate", reason: "scope", proposal: "activate_global" };
@@ -305,5 +316,5 @@ export function decideTier(input: DecideTierInput): TierDecision {
   if (input.capsRemaining.episode <= 0 || input.capsRemaining.day <= 0) return { status: "candidate", reason: "cap" };
   if (input.autonomyLevel === "shadow") return { status: "candidate", reason: "autonomy", shadow: "active" };
 
-  return activeDecision(input.now, tierTtlDays(input.knowledgeKind, input.horizon, memory.type));
+  return activeDecision(input.now, tierTtlDays(input.knowledgeKind, input.horizon, memory.type, input.ttl));
 }

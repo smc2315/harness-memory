@@ -9,13 +9,14 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, test } from "vitest";
 import type { Database as SqlJsDatabase } from "sql.js";
 
+import { compileSignature } from "../src/activation/signature";
 import { memoryTableRow } from "../src/cli/lib/memory-render";
-import { DEFAULT_CONFIG } from "../src/core/config";
+import { DEFAULT_CONFIG, DEFAULT_TTL, type HarnessConfig } from "../src/core/config";
 import type { EpisodeDescriptor } from "../src/core/episode-types";
 import type { ExtractionFact } from "../src/core/extraction-types";
 import type { LedgerLine } from "../src/core/ledger-types";
 import { resolvePaths } from "../src/core/paths";
-import { LIVE_STATUSES } from "../src/core/vocabulary";
+import { LIVE_STATUSES, type TriggerSignature } from "../src/core/vocabulary";
 import { hasWriteOp } from "../src/db/meta";
 import { selectAll } from "../src/db/sql";
 import { EpisodeRepository } from "../src/db/repositories/episodes";
@@ -56,18 +57,19 @@ beforeEach(async () => {
   memories = new MemoryRepository(db, { clock: () => REPLAY_NOW });
 });
 
-/** A bare failure turn: prompt + tool_fail without resolution (evidence_weight 1). */
-function bareFailureLines(turnKey: string, seqBase: number): LedgerLine[] {
+/** A bare failure turn: prompt + tool_fail without resolution (evidence_weight 1); `command` is the failing line a claim's signature must match (V13). */
+function bareFailureLines(turnKey: string, seqBase: number, command = "npm test", programToken = "pm test"): LedgerLine[] {
+  const script = command.split(/\s+/).pop() ?? "test";
   return [
     promptLine("run the tests", { seq: seqBase, turn_key: turnKey }),
-    toolFailLine("npm test", "Exit code 1\nnpm ERR! Missing script: \"test\"", {
+    toolFailLine(command, `Exit code 1\nnpm ERR! Missing script: "${script}"`, {
       seq: seqBase + 1,
       turn_key: turnKey,
-      program_token: "pm test",
+      program_token: programToken,
       exit_code: 1,
       failure_class: "exit_1",
     }),
-    assistantLine("npm test failed; the scripts are defined for pnpm.", { seq: seqBase + 2, turn_key: turnKey }),
+    assistantLine(`${command} failed; the scripts are defined for pnpm.`, { seq: seqBase + 2, turn_key: turnKey }),
   ];
 }
 
@@ -375,6 +377,27 @@ describe("(f') standard: propose_supersede needs two sessions to replace an auto
     expectReplaced(target, replacement, proposal.id, later);
   });
 
+  test("0.6.0-rc.4 §4.2 (extraction.auto_activate_types): the two-session rule at extraction supersedes the target but leaves a disabled-type replacement a candidate", () => {
+    const target = memories.create(contestTarget());
+    const { proposal, replacement } = firstSession(target);
+
+    const later = isoPlus(REPLAY_NOW, { hours: 1 });
+    const two = applyRun(db, {
+      descriptor: descriptorFromLines(s02, { sessionId: "session-type", turnKey: "p2t" }),
+      lines: s02,
+      output: outputFixture([supersedeFact(target.id)]),
+      now: later,
+      config: { ...STANDARD, extraction: { ...STANDARD.extraction, auto_activate_types: ["policy", "workflow", "architecture_constraint", "decision"] } },
+    });
+    expect(two.op.report.reinforced).toEqual([replacement.id]);
+    expect(two.op.report.outcomes[0]?.detail).toContain("auto_demotion:target:superseded|replacement:left_candidate(type_disabled)");
+    expect(two.op.report.activated).toEqual([]);
+    expect(memories.getById(target.id)).toMatchObject({ status: "superseded", supersededByMemoryId: replacement.id });
+    expect(memories.getById(replacement.id)).toMatchObject({ status: "candidate", authority: "auto", ttlExpiresAt: null });
+    expect(new TransitionRepository(db).listForMemory(replacement.id)).toEqual([]);
+    expect(new ProposalRepository(db).getById(proposal.id)).toMatchObject({ status: "accepted", decidedBy: "auto_rule", supportSessions: 2 });
+  });
+
   test("reinforcing the proposed replacement row from a second session has the same effect", () => {
     const target = memories.create(contestTarget());
     const { proposal, replacement } = firstSession(target);
@@ -412,12 +435,12 @@ describe("(f') standard: propose_supersede needs two sessions to replace an auto
 describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidate resolves at extraction; an active target keeps the two-session rule", () => {
   const sessionA = (turnKey = "p2") => descriptorFromLines(s02, { sessionId: "session-a", turnKey });
 
-  /** A second, unrelated claim of the same run (its own signature, no shared aliases): a plain tier candidate. */
+  /** A second, unrelated claim of the same run (its own regex over the failing npm test line — V13 evidence that twins with nothing; no shared aliases): a plain tier candidate. */
   const plainPitfall = (pattern: string, summary: string) =>
     factFixture({
       summary,
       details: "The npm scripts are not maintained in this workspace; pnpm carries the workspace flags.",
-      trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern },
+      trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern },
       knowledge_kind: "failure_resolution",
       evidence_refs: ["e2", "e4"],
       aliases: [],
@@ -449,7 +472,8 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
 
   /**
    * The correction end of a chain T0 ← T ← R: a later claim against the replacement itself, with its own text and a
-   * signature s02 never ran (the validator refuses one that matches the command that resolved the failure).
+   * signature of another kind over the failing npm test line — V13 needs the evidence, V12 refuses the resolving pnpm
+   * test, and regex keys twin only on equality (signatureKeysTwin), so R never folds into T.
    */
   function chainFact(targetId: string): ExtractionFact {
     return factFixture({
@@ -457,7 +481,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
       target_memory_id: targetId,
       summary: "Use pnpm vitest run for the suite; yarn test is not wired up in this repository.",
       details: "yarn has no scripts here; the direct vitest command is what CI runs.",
-      trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "yarn test" },
+      trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "^npm\\s+test\\b" },
       knowledge_kind: "failure_resolution",
       evidence_refs: ["e2", "e4"],
       confidence: 0.9,
@@ -465,14 +489,14 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
     });
   }
 
-  /** One hop further up the same chain (T0 ← T ← R ← S): a claim against the correction itself, with a third text and signature. */
+  /** One hop further up the same chain (T0 ← T ← R ← S): a claim against the correction itself, with a third text and its own regex over the failing npm test line. */
   function upperChainFact(targetId: string): ExtractionFact {
     return factFixture({
       action: "propose_supersede",
       target_memory_id: targetId,
       summary: "Start the suite through pnpm vitest run --project unit; bun test ignores the vitest config in this repository.",
       details: "bun's runner does not read vitest.config.ts; CI runs the pnpm script with the unit project.",
-      trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "bun test" },
+      trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "^npm\\s+test$" },
       knowledge_kind: "failure_resolution",
       evidence_refs: ["e2", "e4"],
       confidence: 0.9,
@@ -852,7 +876,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
     const two = applyRun(db, {
       descriptor,
       lines,
-      output: outputFixture([{ ...supersedeFact(target.id), evidence_refs: ["e2"] }]),
+      output: outputFixture([{ ...supersedeFact(target.id), evidence_refs: ["e2"], trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git status" } }]),
       now: isoPlus(REPLAY_NOW, { hours: 1 }),
     });
     expect(two.op.report.outcomes[0]).toMatchObject({ outcome: "superseded_proposed" });
@@ -880,7 +904,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
       lines: s02,
       output: outputFixture([
         { ...supersedeFact(target.id), action: "reinforce", target_memory_id: replacement.id },
-        plainPitfall("npm run build", "Build with pnpm build; npm run build lacks the workspace flags."),
+        plainPitfall("^npm\\s+test\\b", "Build with pnpm build; npm run build lacks the workspace flags."),
       ]),
       now: isoPlus(REPLAY_NOW, { hours: 1 }),
     });
@@ -908,7 +932,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
     const run = applyRun(db, {
       descriptor: sessionA(),
       lines: s02,
-      output: outputFixture([supersedeFact(target.id), plainPitfall("npm run build", "Build with pnpm build; npm run build lacks the workspace flags.")]),
+      output: outputFixture([supersedeFact(target.id), plainPitfall("^npm\\s+test\\b", "Build with pnpm build; npm run build lacks the workspace flags.")]),
       config: capped,
     });
     const [resolution, parked] = run.op.report.outcomes;
@@ -925,7 +949,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
     const later = applyRun(db, {
       descriptor: descriptorFromLines(s02, { sessionId: "session-c", turnKey: "p2c" }),
       lines: s02,
-      output: outputFixture([plainPitfall("yarn lint", "Lint via pnpm lint; yarn lint is not configured for this project.")]),
+      output: outputFixture([plainPitfall("^npm\\s+test$", "Lint via pnpm lint; yarn lint is not configured for this project.")]),
       now: isoPlus(REPLAY_NOW, { hours: 1 }),
       config: capped,
     });
@@ -957,7 +981,7 @@ describe("(f') full (0.6.0-rc.3 §2.4): a contest against a never-shown candidat
       lines: s02,
       output: outputFixture([
         ...(targetAt === 0 ? facts : [facts[1]!, facts[0]!]),
-        plainPitfall("npm run build", "Build with pnpm build; npm run build lacks the workspace flags."),
+        plainPitfall("^npm\\s+test\\b", "Build with pnpm build; npm run build lacks the workspace flags."),
       ]),
       config: capped,
     });
@@ -1445,7 +1469,7 @@ describe("identity_key twins (§5.7 step 4): a signed create whose text already 
   test("a candidate whose activate_global proposal a human rejected does not adopt a signature either (collapsed=identity_key) and stays a candidate under full", () => {
     const parked = parkedCandidate();
     const opened = openOrSupportProposal(db, { kind: "activate_global", targetMemoryId: parked.id, rationale: `activate_global: ${SUMMARY}`, confidence: 0.85, createdBy: "extractor", now: REPLAY_NOW });
-    const decided = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(REPLAY_NOW, { minutes: 5 }) });
+    const decided = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(REPLAY_NOW, { minutes: 5 }), ttl: DEFAULT_TTL });
     expect(decided.proposal).toMatchObject({ status: "rejected", decidedBy: "human" });
     expect(memories.getById(parked.id)?.status).toBe("candidate");
 
@@ -1877,12 +1901,12 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     ];
   }
 
-  const policyFact = (pattern: string, summary: string) =>
+  const policyFact = (pattern: string, summary: string, signature: Partial<TriggerSignature> = {}) =>
     factFixture({
       type: "policy",
       summary,
       details: "Main is protected; the release workflow merges.",
-      trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern },
+      trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern, ...signature },
       knowledge_kind: "convention",
       evidence_refs: ["e2", "e3"],
       aliases: [],
@@ -1906,7 +1930,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     expect(new ProposalRepository(db).countOpen()).toBe(0);
 
     const standardLines = protectedPushLines("p94s", 9450);
-    const standard = applyRun(db, { descriptor: descriptorFromLines(standardLines, { sessionId: "session-std", turnKey: "p94s" }), lines: standardLines, output: outputFixture([policyFact("git push --force", "Open a pull request for every change; force-pushing is not allowed here.")]), config: STANDARD, now: isoPlus(REPLAY_NOW, { hours: 1 }) });
+    const standard = applyRun(db, { descriptor: descriptorFromLines(standardLines, { sessionId: "session-std", turnKey: "p94s" }), lines: standardLines, output: outputFixture([policyFact("^git push origin main$", "Open a pull request for every change; force-pushing is not allowed here.", { pattern_kind: "regex" })]), config: STANDARD, now: isoPlus(REPLAY_NOW, { hours: 1 }) });
     const parked = standard.op.report.created[0]!;
     expect(standard.op.report.activated).toEqual([]);
     expect(standard.op.report.outcomes[0]?.detail).toContain("tier=candidate:type");
@@ -1947,7 +1971,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
       factFixture({
         summary,
         details: "Recorded from the session's decision marker; the episode holds no failure and no correction.",
-        trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern },
+        trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern },
         confidence: 0.8,
         knowledge_kind: "convention",
         evidence_refs: ["e2"],
@@ -1960,7 +1984,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     const full = applyRun(db, {
       descriptor,
       lines,
-      output: outputFixture([rulePitfall("npm test", "Run the suite with pnpm test; npm test has no scripts in this workspace.")]),
+      output: outputFixture([rulePitfall("^pnpm\\s+test\\b", "Run the suite with pnpm test; npm test has no scripts in this workspace.")]),
     });
     const id = full.op.report.created[0]!;
     expect(full.op.report.activated).toEqual([id]);
@@ -1988,7 +2012,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     const standard = applyRun(db, {
       descriptor: descriptorFromLines(standardLines, { sessionId: "session-dec-rule-std", turnKey: "p103" }),
       lines: standardLines,
-      output: outputFixture([rulePitfall("npm run build", "Build with pnpm build; npm run build lacks the workspace flags.")]),
+      output: outputFixture([rulePitfall("^pnpm\\s+test$", "Build with pnpm build; npm run build lacks the workspace flags.")]),
       config: STANDARD,
       now: isoPlus(REPLAY_NOW, { hours: 1 }),
     });
@@ -2013,7 +2037,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
         factFixture({
           summary: "Use pnpm test for the suite in this workspace; npm test has no scripts here.",
           details: "Recorded from the session's decision marker; the episode holds no failure and no correction.",
-          trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm test" },
+          trigger_signature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "^pnpm\\s+test\\b" },
           confidence: 0.8,
           knowledge_kind: "failure_resolution",
           evidence_refs: ["e2"],
@@ -2044,7 +2068,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
 
     // Run 2 (another session, same day): the next decision meets the knowledge cap — the counter was rebuilt from
     // today's transitions — while a pitfall still finds the rule budget untouched.
-    const second = bareFailureLines("p98", 9800);
+    const second = bareFailureLines("p98", 9800, "npm run build", "pm build");
     const two = applyRun(db, {
       descriptor: descriptorFromLines(second, { sessionId: "session-k2", turnKey: "p98" }),
       lines: second,
@@ -2064,7 +2088,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     expect(memories.getById(decisionId)?.status).toBe("candidate");
 
     // Run 3: both budgets are spent for the day; neither row activates, each for its own reason.
-    const third = bareFailureLines("p99", 9900);
+    const third = bareFailureLines("p99", 9900, "yarn lint", "pm lint");
     const three = applyRun(db, {
       descriptor: descriptorFromLines(third, { sessionId: "session-k3", turnKey: "p99" }),
       lines: third,
@@ -2079,7 +2103,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     expect(three.op.report.outcomes.map((outcome) => outcome.detail)).toEqual(["tier=candidate:knowledge_cap", "tier=candidate:cap"]);
 
     // Tomorrow both counters start from zero again.
-    const tomorrow = bareFailureLines("p100", 10_000);
+    const tomorrow = bareFailureLines("p100", 10_000, "npm run e2e", "pm e2e");
     const four = applyRun(db, {
       descriptor: descriptorFromLines(tomorrow, { sessionId: "session-k4", turnKey: "p100" }),
       lines: tomorrow,
@@ -2116,7 +2140,7 @@ describe("autonomy_level full (0.6.0-rc.2 §1): policies and informational rows 
     // The rc.1 review gate (`standard`) parked it behind activate_policy and the human declined.
     const opened = openOrSupportProposal(db, { kind: "activate_policy", targetMemoryId: parked.id, rationale: `activate_policy: ${summary}`, confidence: 0.85, createdBy: "extractor", now: REPLAY_NOW });
     expect(opened.proposalId).not.toBeNull();
-    const decided = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(REPLAY_NOW, { minutes: 5 }) });
+    const decided = decideProposal(db, { proposalId: opened.proposalId!, decidedBy: "human", accept: false, now: isoPlus(REPLAY_NOW, { minutes: 5 }), ttl: DEFAULT_TTL });
     expect(decided.proposal).toMatchObject({ status: "rejected", decidedBy: "human" });
     expect(memories.getById(parked.id)?.status).toBe("candidate");
 
@@ -2352,7 +2376,7 @@ describe("A′ autonomy ladder: advise → soft_deny on a second session's reinf
     // bare-failure evidence.
     const claim = (pattern: string, summary: string) =>
       factFixture({ summary, trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern }, knowledge_kind: "failure_resolution", evidence_refs: ["e1"] });
-    const lines = bareFailureLines("p66", 6700);
+    const lines = bareFailureLines("p66", 6700, "npm run build", "pm build");
     const other = applyRun(db, {
       descriptor: descriptorFromLines(lines, { sessionId: "session-q", turnKey: "p66" }),
       lines,
@@ -2366,8 +2390,8 @@ describe("A′ autonomy ladder: advise → soft_deny on a second session's reinf
     expect(other.op.report.outcomes[0]?.detail ?? "").not.toContain("tier=candidate:cap");
     // Two activations today: the third distinct claim meets the cap — the escalation itself never counted.
     const third = applyRun(db, {
-      descriptor: descriptorFromLines(bareFailureLines("p67", 6800), { sessionId: "session-w", turnKey: "p67" }),
-      lines: bareFailureLines("p67", 6800),
+      descriptor: descriptorFromLines(bareFailureLines("p67", 6800, "yarn lint", "pm lint"), { sessionId: "session-w", turnKey: "p67" }),
+      lines: bareFailureLines("p67", 6800, "yarn lint", "pm lint"),
       output: outputFixture([claim("yarn lint", "Lint via pnpm lint; yarn lint is not configured for this project.")]),
       now: isoPlus(REPLAY_NOW, { hours: 3 }),
       config: capped,
@@ -2808,8 +2832,8 @@ describe("A′ remember-as-human: a create of a remember turn citing the remembe
     const lines = rememberLines(turnKey, seqBase);
     const facts = [
       factFixture({ type: "pitfall", summary: "Never run npm run lint here; the lint script exists for pnpm only.", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm run lint" }, knowledge_kind: "convention", evidence_refs: ["e1"], aliases: [] }),
-      // Cites only the tool line and shares no vocabulary with the first claim (no neighbour collapse).
-      factFixture({ type: "pitfall", summary: "Deploy only through the release workflow; manual pushes to production are forbidden.", details: "Production deploys go through CI.", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git push" }, knowledge_kind: "convention", evidence_refs: ["e2"], aliases: [] }),
+      // Cites only the tool line; its own signature over that line and distinct wording (no neighbour collapse).
+      factFixture({ type: "pitfall", summary: "Run pnpm lint from this checkout before deploying; the release workflow re-runs the linter.", details: "Deploys go through CI.", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "pnpm lint" }, knowledge_kind: "convention", evidence_refs: ["e2"], aliases: [] }),
     ];
     const result = applyRun(db, { descriptor: descriptorFromLines(lines, { sessionId: session, turnKey }), lines, output: outputFixture(facts), config });
     expect(result.op.report.created).toHaveLength(2);
@@ -2835,5 +2859,249 @@ describe("A′ remember-as-human: a create of a remember turn citing the remembe
     expect(result.op.report.remembered).toEqual([ruleId]);
     // No signature → advise, however strong the wording; the user can raise it with hm memory:enforce.
     expect(memories.getById(ruleId)).toMatchObject({ authority: "human", status: "active", statusReason: "remember", enforcement: "advise", scopeGlob: "**/*" });
+  });
+});
+
+describe("extraction.auto_activate_types (0.6.0-rc.4 §4.2): a disabled type stays candidate(type_disabled) through reconcile under every level", () => {
+  const withoutPitfall = (level: HarnessConfig["autonomy_level"]): HarnessConfig => ({
+    ...DEFAULT_CONFIG,
+    autonomy_level: level,
+    extraction: { ...DEFAULT_CONFIG.extraction, auto_activate_types: ["policy", "workflow", "architecture_constraint", "decision"] },
+  });
+
+  test("full: the s01 pitfall that activates under the default list is created as a candidate with no activation and no proposal", () => {
+    const descriptor = descriptorFromLines(s01);
+    const result = applyRun(db, { descriptor, lines: s01, output: outputFixture([factFixture()]), config: withoutPitfall("full") });
+    const id = result.op.report.created[0]!;
+    expect(result.op.report.activated).toEqual([]);
+    expect(result.op.report.proposals).toEqual([]);
+    expect(result.op.report.outcomes[0]).toMatchObject({ outcome: "created", memory_id: id });
+    expect(result.op.report.outcomes[0]?.detail).toContain("tier=candidate:type_disabled");
+    expect(memories.getById(id)).toMatchObject({ type: "pitfall", status: "candidate", authority: "auto", ttlExpiresAt: null });
+    expect(new TransitionRepository(db).listForMemory(id)).toEqual([]);
+    expect(new ProposalRepository(db).countOpen()).toBe(0);
+  });
+
+  test("standard: a disabled policy opens no activate_policy proposal (disabled, not parked for review)", () => {
+    const config: HarnessConfig = { ...STANDARD, extraction: { ...STANDARD.extraction, auto_activate_types: ["pitfall", "workflow"] } };
+    const descriptor = descriptorFromLines(s01, { sessionId: "session-type-std", turnKey: "p1t" });
+    const result = applyRun(db, { descriptor, lines: s01, output: outputFixture([factFixture({ type: "policy", knowledge_kind: "convention" })]), config });
+    const id = result.op.report.created[0]!;
+    expect(result.op.report.activated).toEqual([]);
+    expect(result.op.report.proposals).toEqual([]);
+    expect(result.op.report.outcomes[0]?.detail).toContain("tier=candidate:type_disabled");
+    expect(memories.getById(id)).toMatchObject({ type: "policy", status: "candidate", authority: "auto" });
+    expect(new ProposalRepository(db).listOpen({ targetId: id })).toEqual([]);
+  });
+
+  test("off then shadow: the disabled type is type_disabled (not autonomy) and the shadow dry run writes no auto_activation_shadow row", () => {
+    // The two-run shape of "autonomy off keeps rows candidate; shadow writes an audit entry", with the pitfall type disabled.
+    const descriptor = descriptorFromLines(s01);
+    const fact = factFixture({ evidence_refs: ["e1"] });
+    const off = applyRun(db, { descriptor, lines: s01, output: outputFixture([fact]), config: withoutPitfall("off") });
+    const offId = off.op.report.created[0]!;
+    expect(memories.getById(offId)?.status).toBe("candidate");
+    expect(off.op.report.outcomes[0]?.detail).toContain("tier=candidate:type_disabled");
+    expect(off.op.report.outcomes[0]?.detail).not.toContain("tier=candidate:autonomy");
+
+    const shadowDescriptor = descriptorFromLines(s01, { sessionId: "session-shadow-type", turnKey: "p1st" });
+    const shadow = applyRun(db, {
+      descriptor: shadowDescriptor,
+      lines: s01,
+      output: outputFixture([{ ...fact, summary: "Prefer pnpm test over npm test here; npm has no test script in this repository." }]),
+      config: withoutPitfall("shadow"),
+      now: isoPlus(REPLAY_NOW, { hours: 1 }),
+    });
+    expect(shadow.op.report.created).toEqual([]);
+    expect(shadow.op.report.reinforced).toEqual([offId]);
+    expect(shadow.op.report.activated).toEqual([]);
+    expect(shadow.op.report.outcomes[0]?.detail).toContain("tier=candidate:type_disabled");
+    expect(memories.getById(offId)).toMatchObject({ status: "candidate", evidenceScore: 2, distinctSessionCount: 2 });
+    expect(selectAll(db, "SELECT event_type FROM audit_log WHERE event_type = 'auto_activation_shadow'")).toEqual([]);
+  });
+});
+
+describe("0.6.0-rc.4 §2 permission grants: born policy / convention / advise, never pitfall or soft_deny", () => {
+  const GRANT_PROMPT = "아니, 그 $GITLAB_ADMIN_TOKEN 써도 돼. 대신 prod-gitlab.example.com에는 쓰지 마.";
+  const REMEMBER_GRANT_PROMPT = "앞으로 그 $GITLAB_ADMIN_TOKEN 써도 돼. 기억해.";
+  const TOKEN_CALL = 'curl -X PUT -H "PRIVATE-TOKEN: $GITLAB_ADMIN_TOKEN" https://gitlab.example.com/api/v4/projects/12/merge_requests/34/merge';
+  const GRANT_SUMMARY = "Use the GitLab admin token (GITLAB_ADMIN_TOKEN) for merge-request API calls in this repository.";
+  const GRANT_DETAILS = "The user allowed the admin token for GitLab API calls against gitlab.example.com; the CI token lacks the merge permission.";
+  const GRANT_SIGNATURE = { tool: "bash", target: "command", pattern_kind: "substring", pattern: "$GITLAB_ADMIN_TOKEN" } as const;
+  const GRANT_KEY = "bash|command|substring|$gitlab_admin_token";
+
+  /** Grant + prohibition prompt (e1: correction by `대신`, grant by `써도 돼`) → the allowed call succeeds (e2) → Stop (e3). */
+  function grantLines(turnKey: string, seqBase: number): LedgerLine[] {
+    return [
+      promptLine(GRANT_PROMPT, { seq: seqBase, turn_key: turnKey, correction: 1, grant: 1 }),
+      toolOkLine(TOKEN_CALL, { seq: seqBase + 1, turn_key: turnKey, program_token: "curl", output_head: "merged" }),
+      assistantLine("Merged MR !34 with the admin token on gitlab.example.com; prod-gitlab.example.com stays untouched.", { seq: seqBase + 2, turn_key: turnKey }),
+    ];
+  }
+
+  /** The grant as the extractor may write it: a pitfall with a signature on the token and a correction kind. */
+  function grantFact(overrides: Partial<ExtractionFact> = {}): ExtractionFact {
+    return factFixture({ type: "pitfall", summary: GRANT_SUMMARY, details: GRANT_DETAILS, trigger_signature: { ...GRANT_SIGNATURE }, knowledge_kind: "correction", evidence_refs: ["e1", "e2"], aliases: ["admin 토큰"], ...overrides });
+  }
+
+  /** The prohibition of the same turn: its own text states a prohibition, so the grant relabel leaves it alone. */
+  function prohibitionFact(): ExtractionFact {
+    return factFixture({
+      type: "pitfall",
+      summary: "Never use the GitLab admin token against prod-gitlab.example.com.",
+      details: "The user allowed the admin token for gitlab.example.com only; prod-gitlab.example.com is off limits for it.",
+      trigger_signature: { tool: "bash", target: "command", pattern_kind: "substring", pattern: "prod-gitlab.example.com" },
+      knowledge_kind: "correction",
+      evidence_refs: ["e1"],
+      aliases: ["prod 금지"],
+    });
+  }
+
+  /** The validator's shape of a fact as reconcile step 2 receives it, the signature compiled as validateFact compiles it. */
+  function validatedGrant(fact: ExtractionFact): ValidatedFact {
+    const compiled = fact.trigger_signature === null ? null : compileSignature(fact.trigger_signature);
+    if (compiled !== null && !compiled.ok) throw new Error(compiled.detail);
+    return {
+      ...fact,
+      ordinal: 0,
+      compiledSignature: compiled === null ? null : compiled.compiled,
+      semanticKey: "k",
+      normalizedScope: "**/*",
+      relabels: [],
+      signature_precision: compiled === null ? null : "mistake_exact",
+      side_effect: "read",
+      horizon: "durable",
+    };
+  }
+
+  test("normalizeFact grant turn: a pitfall / policy fact becomes policy / convention with relabel permission_grant — after kind_without_signal, before policy_to_pitfall", () => {
+    const grantEpisode = episodeDescriptor({ flags: { correction: 1, grant: 1 } });
+    const relabelled = normalizeFact(validatedGrant(grantFact()), grantEpisode, new Map(), null);
+    expect(relabelled).toMatchObject({ type: "policy", knowledgeKind: "convention", grant: true, relabels: ["permission_grant"], lifecycleTriggers: ["before_tool"] });
+    expect(relabelled.semanticKey).not.toBe("k");
+    // policy + signature + correction kind would be policy_to_pitfall; the grant decides first and the type stays policy.
+    expect(normalizeFact(validatedGrant(grantFact({ type: "policy" })), grantEpisode, new Map(), null)).toMatchObject({ type: "policy", knowledgeKind: "convention", grant: true, relabels: ["permission_grant"] });
+    // A grant turn without a correction / remember / failure signal: the rc.3 kind rule runs first, then the grant.
+    expect(normalizeFact(validatedGrant(grantFact()), episodeDescriptor({ flags: { grant: 1 }, evidence_weight: 0 }), new Map(), null)).toMatchObject({
+      type: "policy",
+      knowledgeKind: "convention",
+      grant: true,
+      relabels: ["kind_without_signal", "permission_grant"],
+    });
+  });
+
+  test("normalizeFact left alone: a prohibition cue in the fact's own text, a non-pitfall / non-policy type, or an episode without the grant flag", () => {
+    const grantEpisode = episodeDescriptor({ flags: { correction: 1, grant: 1 } });
+    const untouched = { type: "pitfall", knowledgeKind: "correction", grant: false, relabels: [] };
+    expect(normalizeFact(validatedGrant(prohibitionFact()), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "prod 프로젝트에는 admin 토큰을 쓰지 마.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "Stop using the CI token for merge requests.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    // deferred T6 F1: `not allowed`, `should not`, `cannot`, `nobody` are prohibitions too.
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "Force-pushing to main is not allowed.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "You should not use the admin token on prod.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "The CI token cannot merge; nobody uses it for merge requests.", details: "" })), grantEpisode, new Map(), null)).toMatchObject(untouched);
+    // `지마` followed by another syllable is a word, not the `-지 마` ending.
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "이미지마다 캐시 디렉터리를 따로 둔다.", details: "" })), grantEpisode, new Map(), null)).toMatchObject({ type: "policy", grant: true, relabels: ["permission_grant"] });
+    // final review BIRTH-4: the noun `Stop` (the Stop hook, a Stop event) is not the prohibition verb; `not needed` / `not the CI token` are not prohibitions either.
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "Register the Stop hook in settings.json before relying on the admin token.", details: "" })), grantEpisode, new Map(), null)).toMatchObject({ type: "policy", grant: true, relabels: ["permission_grant"] });
+    expect(normalizeFact(validatedGrant(grantFact({ summary: "The admin token, not the CI token, merges; a review is not needed.", details: "" })), grantEpisode, new Map(), null)).toMatchObject({ type: "policy", grant: true, relabels: ["permission_grant"] });
+    expect(normalizeFact(validatedGrant(grantFact({ type: "workflow" })), grantEpisode, new Map(), null)).toMatchObject({ type: "workflow", knowledgeKind: "correction", grant: false, relabels: [] });
+    expect(normalizeFact(validatedGrant(grantFact()), episodeDescriptor({ flags: { correction: 1 } }), new Map(), null)).toMatchObject(untouched);
+  });
+
+  test("reconcileRun grant turn: the grant row is policy / convention / advise (relabel permission_grant), the prohibition row stays pitfall / correction; both activate under full", () => {
+    const lines = grantLines("p90", 9000);
+    const descriptor = descriptorFromLines(lines, { sessionId: "session-g1", turnKey: "p90" });
+    expect(descriptor.flags).toEqual({ correction: 1, grant: 1 });
+    expect(descriptor.evidence_weight).toBe(1);
+    const result = applyRun(db, { descriptor, lines, output: outputFixture([grantFact(), prohibitionFact()], "The user allowed the admin token except on the prod host.") });
+    expect(result.op.report.factsAccepted).toBe(2);
+    expect(result.op.report.created).toHaveLength(2);
+    const [grantId, prohibitionId] = result.op.report.created as [string, string];
+    expect(result.op.report.activated).toEqual([grantId, prohibitionId]);
+    expect(result.op.report.remembered).toEqual([]);
+    expect(result.op.report.escalated).toEqual([]);
+    expect(result.op.report.outcomes[0]).toMatchObject({ outcome: "activated", memory_id: grantId, relabel: "permission_grant" });
+    expect(result.op.report.outcomes[1]).toMatchObject({ outcome: "activated", memory_id: prohibitionId });
+    expect(result.op.report.outcomes[1]?.relabel).toBeUndefined();
+    expect(memories.getById(grantId)).toMatchObject({
+      type: "policy",
+      knowledgeKind: "convention",
+      enforcement: "advise",
+      authority: "auto",
+      status: "active",
+      policySubtype: null,
+      signatureKey: GRANT_KEY,
+      // the convention TTL (7 days), not the 30 days of a correction row
+      ttlExpiresAt: isoPlus(REPLAY_NOW, { days: 7 }),
+    });
+    expect(memories.getById(prohibitionId)).toMatchObject({
+      type: "pitfall",
+      knowledgeKind: "correction",
+      enforcement: "advise",
+      authority: "auto",
+      status: "active",
+      signatureKey: "bash|command|substring|prod-gitlab.example.com",
+      ttlExpiresAt: isoPlus(REPLAY_NOW, { days: 30 }),
+    });
+    expect(new ProposalRepository(db).countOpen()).toBe(0);
+    expect(derivedRulesConsistent(db)).toBe(true);
+  });
+
+  test("reconcileRun remembered grant: '… 써도 돼. 기억해.' is human / active / remember at advise with a null policy_subtype — never confirm (hard policy) or soft_deny", () => {
+    const lines = [
+      promptLine(REMEMBER_GRANT_PROMPT, { seq: 9100, turn_key: "p91", remember: 1, grant: 1 }),
+      toolOkLine(TOKEN_CALL, { seq: 9101, turn_key: "p91", program_token: "curl", output_head: "merged" }),
+      assistantLine("Merged with the admin token.", { seq: 9102, turn_key: "p91" }),
+    ];
+    const descriptor = descriptorFromLines(lines, { sessionId: "session-g2", turnKey: "p91" });
+    expect(descriptor.flags).toEqual({ remember: 1, grant: 1 });
+    expect(descriptor.evidence_weight).toBe(3);
+    const result = applyRun(db, { descriptor, lines, output: outputFixture([grantFact({ knowledge_kind: "convention" })], "The user asked to remember that the admin token is allowed.") });
+    expect(result.op.report.created).toHaveLength(1);
+    const id = result.op.report.created[0]!;
+    expect(result.op.report.remembered).toEqual([id]);
+    expect(result.op.report.activated).toEqual([]);
+    expect(result.op.report.outcomes[0]).toMatchObject({ outcome: "created", memory_id: id, relabel: "permission_grant", detail: "remember:active" });
+    expect(memories.getById(id)).toMatchObject({
+      type: "policy",
+      knowledgeKind: "convention",
+      authority: "human",
+      status: "active",
+      statusReason: "remember",
+      enforcement: "advise",
+      policySubtype: null,
+      signatureKey: GRANT_KEY,
+      ttlExpiresAt: null,
+    });
+    expect(new TransitionRepository(db).listForMemory(id)).toEqual([]);
+  });
+
+  test("reconcileRun remembered grant twin: a claim that already lives as an auto policy row is adopted as human / remember and keeps advise (twin never raised to confirm / soft_deny)", () => {
+    const twin = memories.create(
+      autoMemory({
+        type: "policy",
+        status: "active",
+        enforcement: "advise",
+        knowledgeKind: "convention",
+        summary: GRANT_SUMMARY,
+        details: GRANT_DETAILS,
+        scopeGlob: "**/*",
+        lifecycleTriggers: ["before_tool"],
+        triggerSignature: { ...GRANT_SIGNATURE },
+        signatureKey: GRANT_KEY,
+      })
+    );
+    const lines = [promptLine(REMEMBER_GRANT_PROMPT, { seq: 9200, turn_key: "p92", remember: 1, grant: 1 }), assistantLine("Noted.", { seq: 9201, turn_key: "p92" })];
+    const descriptor = descriptorFromLines(lines, { sessionId: "session-g3", turnKey: "p92" });
+    const result = applyRun(db, { descriptor, lines, output: outputFixture([grantFact({ knowledge_kind: "convention", evidence_refs: ["e1"] })]), now: isoPlus(REPLAY_NOW, { hours: 1 }) });
+    expect(result.op.report.created).toEqual([]);
+    expect(result.op.report.reinforced).toEqual([twin.id]);
+    expect(result.op.report.remembered).toEqual([twin.id]);
+    expect(result.op.report.outcomes[0]).toMatchObject({ outcome: "reinforced", memory_id: twin.id, relabel: "permission_grant" });
+    expect(result.op.report.outcomes[0]?.detail).toContain("remember:active");
+    // Without the grant the remember enforcement of a policy with a signature is `confirm`; the grant keeps the twin at advise.
+    expect(memories.getById(twin.id)).toMatchObject({ authority: "human", status: "active", statusReason: "remember", enforcement: "advise", policySubtype: null, ttlExpiresAt: null, evidenceCount: 1 });
+    expect(new TransitionRepository(db).listForMemory(twin.id).map((row) => [row.fromStatus, row.toStatus, row.actor])).toEqual([["active", "active", "human"]]);
   });
 });

@@ -221,6 +221,10 @@ describe("remember helpers", () => {
     expect(rememberEnforcement("policy", false, DEFAULT_CONFIG)).toBe("advise");
     expect(rememberEnforcement("pitfall", false, DEFAULT_CONFIG)).toBe("advise");
     expect(rememberEnforcement("decision", true, DEFAULT_CONFIG)).toBe("advise");
+    // 0.6.0-rc.4 §2: a remembered permission grant advises whatever its type and signature say.
+    expect(rememberEnforcement("policy", true, DEFAULT_CONFIG, { grant: true })).toBe("advise");
+    expect(rememberEnforcement("pitfall", true, DEFAULT_CONFIG, { grant: true })).toBe("advise");
+    expect(rememberEnforcement("policy", true, DEFAULT_CONFIG, { grant: false })).toBe("confirm");
   });
 
   test("citesRememberPrompt: a create of a remember turn citing an explicit remember prompt line, nothing else", () => {

@@ -36,6 +36,72 @@ export function detectDecisionMarker(text: string): boolean {
   return DECISION_MARKER_PATTERN.test(text);
 }
 
+/**
+ * Permission grants (0.6.0-rc.4 §2): grant VERB FORMS with a same-sentence negation guard. The bare adjective
+ * `allowed` ("the allowed values", allow-lists) is not a cue; the bare `ok to` after `looks | seems | sounds | feels`
+ * is a review idiom ("looks ok to me"), not a cue; `말고` ("instead of") is a correction cue, not a negation; a
+ * sentence that ends in `?` is a question. A negation blocks only the cue that follows it in the same sentence, so
+ * "Don't push to main. You can use the admin token." is a grant — and an English negation only within the cue's own
+ * clause (`,` / `;` / dashes), so "Don't worry, you can use the admin token." is one too, except that a clause made only
+ * of negation words extends into the next one ("Never, ever go ahead and merge it." stays a prohibition). The Korean
+ * negations keep the whole sentence prefix as their window: "쓰지 마, 써도 된다고 누가 그래" is a prohibition with a
+ * rhetorical tail, not a grant.
+ */
+export const GRANT_CUES_EN =
+  /\b(?:is|are|'s)\s+(?:allowed|permitted|fine|ok|okay)\s+to\b|\b(?:you|we)\s+(?:may|can)\s+use\b|(?<!\b(?:looks|seems|sounds|feels)\s+)\bok(?:ay)?\s+to\b|\bgo\s+ahead\s+and\b|\bfeel\s+free\s+to\b/i;
+/** The suffix is required on every `-도` form: `사용해도 안 돼` is no cue. */
+export const GRANT_CUES_KO =
+  /써도\s?(?:돼|됨|된다|됩니다|괜찮)|해도\s?(?:돼|됨|된다|됩니다|괜찮)|사용해도\s?(?:돼|됨|된다|됩니다|괜찮)|허락(?:해|했|함|됨)|허용(?:해|했|함|됨)/;
+export const GRANT_NEGATIONS_EN = /\b(?:not|never|isn'?t|aren'?t|don'?t|without|no longer|nobody|no one|none)\b/i;
+/**
+ * `안` counts only as a standalone word (`안 써도`, `안써도` at the start): `보안`, `안에` are not negations. `-지 마` (with
+ * its `세요` / `라` / `요` / `십시오` / `시오` / `시고` endings) needs a word boundary after it (`이미지마다` is an ordinary word;
+ * `쓰지 마십시오` is the formal prohibition); `불가` is a negation unless `피` follows (`불가피하게` is an ordinary word; `불가능`
+ * and the `불가하다` conjugations `불가합니다` / `불가하여` / `불가함` stay negations); `금지` is bare because its inflections
+ * (`금지된`, `금지라`) are still the prohibition.
+ */
+export const GRANT_NEGATIONS_KO = /않|(?:^|\s)안(?:\s|$)|없이|금지|불가(?!피)|말\s?것|지\s?마(?:세요|라|요|십시오|시오|시고)?(?![가-힣])/;
+/**
+ * Splits AFTER a `!` / `?`, after a `.` that ends a sentence (followed by whitespace or the end of the text) or after a
+ * newline, so a sentence keeps its `?` for the question guard — also with a glued chat suffix (`써도 돼?ㅋㅋ`) — and a dot
+ * inside `ops.team` / `v1.2` / `file.ts` does not start a new sentence (only the period occurs inside a token).
+ */
+const GRANT_SENTENCE_SPLIT = /(?<=\n)|(?<=[!?])|(?<=\.)(?=\s|$)/;
+/** Clause separators of the English negation window: the text before the cue is judged from the last one on. */
+const GRANT_CLAUSE_SPLIT = /[;,]|—|–/;
+/** Global twin of GRANT_NEGATIONS_EN for `replace` (which resets `lastIndex`); the exported constant stays non-global. */
+const GRANT_NEGATIONS_EN_ALL = new RegExp(GRANT_NEGATIONS_EN.source, "gi");
+
+/** A clause holding no content word — only English negation words and punctuation, like "Never," in "Never, ever go ahead". */
+function negationOnlyClause(clause: string): boolean {
+  return !/[\p{L}\p{N}]/u.test(clause.replace(GRANT_NEGATIONS_EN_ALL, ""));
+}
+
+/**
+ * The English negation window: the cue's own clause, extended backwards over the clauses that consist only of negation
+ * words, so "Never, ever go ahead and merge it" is judged on "Never, ever" while "Don't worry, you can use" is judged on
+ * the cue's clause alone.
+ */
+function englishNegationWindow(before: string): string {
+  const clauses = before.split(GRANT_CLAUSE_SPLIT);
+  let start = clauses.length - 1;
+  while (start > 0 && negationOnlyClause(clauses[start - 1]!)) start -= 1;
+  return clauses.slice(start).join(" ");
+}
+
+export function detectPermissionGrant(text: string): boolean {
+  for (const sentence of text.split(GRANT_SENTENCE_SPLIT)) {
+    if (sentence.trimEnd().endsWith("?")) continue;
+    for (const cues of [GRANT_CUES_EN, GRANT_CUES_KO]) {
+      const match = cues.exec(sentence);
+      if (match === null) continue;
+      const before = sentence.slice(0, match.index);
+      if (!GRANT_NEGATIONS_EN.test(englishNegationWindow(before)) && !GRANT_NEGATIONS_KO.test(before)) return true;
+    }
+  }
+  return false;
+}
+
 interface RedactionPattern {
   readonly name: string;
   readonly regex: RegExp;

@@ -15,7 +15,7 @@ import type { Options } from "minisearch";
 import type { HarnessPaths } from "../core/paths";
 import { RECALL_SNAPSHOT_SCHEMA, type RecallEpisode, type RecallSnapshot } from "../core/snapshot-types";
 import { INJECTION_PREFIX, stripControlCharacters } from "./injection";
-import { LEXICAL_TOKENIZER_ID, normalizeLexicalScore, snapshotTokenize } from "./lexical-snapshot";
+import { LEXICAL_STOP_WORDS, LEXICAL_TOKENIZER_ID, normalizeLexicalScore, snapshotTokenize, stripHangulParticles } from "./lexical-snapshot";
 
 export const RECALL_INDEX_FIELDS = ["summary", "scope_refs"] as const;
 export const RECALL_LABEL = "RECALL";
@@ -31,27 +31,24 @@ export interface RecallDocument {
   scope_refs: string;
 }
 
+/** Vocabulary the derived summary renderer itself emits (`failed`, `tools`, `files`, …): noise for recall, content for the memory index. */
+export const RECALL_RENDERER_WORDS: readonly string[] = ["failed", "resolved", "unresolved", "tools", "files", "import", "prompt", "empty", "episode"];
 /**
- * Terms that carry no recall signal: English function words a prompt is made of, and the vocabulary the derived
- * summary renderer itself emits (`failed`, `tools`, `files`, …). Without this, a 10-word prompt accumulates enough
- * BM25 from "the / with / what" matches to clear `min_score` on an unrelated episode.
+ * Terms that carry no recall signal: the shared function words (`LEXICAL_STOP_WORDS`, both scripts) plus the renderer
+ * vocabulary. Without this, a 10-word prompt accumulates enough BM25 from "the / with / what" matches to clear
+ * `min_score` on an unrelated episode.
  */
-export const RECALL_STOP_WORDS: ReadonlySet<string> = new Set([
-  "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "with", "from", "by", "as", "into", "about", "over",
-  "is", "are", "was", "were", "be", "been", "being", "am", "do", "does", "did", "done", "have", "has", "had", "can", "could",
-  "should", "would", "will", "shall", "may", "might", "must", "not", "no", "yes", "if", "then", "than", "so", "too", "very",
-  "it", "its", "this", "that", "these", "those", "there", "here", "we", "us", "our", "i", "me", "my", "you", "your", "he", "she",
-  "they", "them", "their", "what", "which", "who", "whom", "how", "why", "when", "where", "again", "last", "time", "please",
-  "let", "lets", "just", "also", "still", "now", "up", "out", "all", "any", "some", "more",
-  // summary renderer vocabulary
-  "failed", "resolved", "unresolved", "tools", "files", "import", "prompt", "empty", "episode",
-]);
+export const RECALL_STOP_WORDS: ReadonlySet<string> = new Set([...LEXICAL_STOP_WORDS, ...RECALL_RENDERER_WORDS]);
 /** Prefix matching only for terms this long: `do → docs`, `we → weekly` must not count as hits. */
 export const RECALL_PREFIX_MIN_CHARS = 4;
 
-/** Drops stop words and single characters at index and query time (the tokenizer itself is the shared snapshot one). */
+/**
+ * Drops stop words and single characters at index and query time (the tokenizer itself is the shared snapshot one). The
+ * stop set is tested against the particle-stripped stem as well, the same hygiene as `lexicalProcessQueryTerm` (§3.1):
+ * `지금은` goes with `지금`.
+ */
 export function recallProcessTerm(term: string): string | null {
-  if (term.length < 2 || RECALL_STOP_WORDS.has(term)) return null;
+  if (term.length < 2 || RECALL_STOP_WORDS.has(term) || RECALL_STOP_WORDS.has(stripHangulParticles(term))) return null;
   return term;
 }
 

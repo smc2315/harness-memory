@@ -190,6 +190,17 @@ describe("MemoryRepository", () => {
     expect(repository.list({ revalidateDueBefore: isoPlus(T0, { days: 1 }) }).map((m) => m.id)).toEqual([expiring.id]);
   });
 
+  test("neverFired keeps before_tool rows with fire_count 0", () => {
+    const unfired = repository.create(autoMemory({ status: "active", lifecycleTriggers: ["before_tool"] }));
+    const fired = repository.create(autoMemory({ status: "active", lifecycleTriggers: ["before_tool", "before_model"] }));
+    repository.recordFire(fired.id, { at: T0 });
+    repository.create(humanMemory({ status: "active", lifecycleTriggers: ["before_model"] }));
+
+    expect(repository.list({ neverFired: true }).map((m) => m.id)).toEqual([unfired.id]);
+    expect(repository.list({ neverFired: false })).toHaveLength(3);
+    expect(repository.list()).toHaveLength(3);
+  });
+
   test("updates content and recomputes identity and semantic keys", () => {
     const original = repository.create(
       humanMemory({
@@ -484,6 +495,33 @@ describe("MemoryRepository", () => {
       const other = repository.create(humanMemory({ summary: "Scoped claim", scopeGlob: "src/c/**" }));
       expect(() => repository.setScope(other.id, { scopeGlob: "src/b/**" })).toThrow(DuplicateMemoryContentError);
       expect(repository.getById(other.id)?.scopeGlob).toBe("src/c/**");
+    });
+
+    test("setScope with a new signature clears signature_precision / side_effect and can replace relevant_tools; a scope-only call keeps them", () => {
+      const memory = repository.create(
+        autoMemory({
+          status: "active",
+          triggerSignature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm test" },
+          signatureKey: "bash|command|cmd|npm test",
+          signaturePrecision: "noun",
+          sideEffect: "write",
+          relevantTools: ["bash"],
+        })
+      );
+
+      const scopeOnly = repository.setScope(memory.id, { scopeGlob: "src/**" });
+      expect(scopeOnly).toMatchObject({ scopeGlob: "src/**", signatureKey: "bash|command|cmd|npm test", signaturePrecision: "noun", sideEffect: "write", relevantTools: ["bash"] });
+
+      const narrowed = repository.setScope(memory.id, {
+        scopeGlob: "src/**",
+        triggerSignature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "npm test --coverage" },
+        signatureKey: "bash|command|regex|npm test --coverage",
+        relevantTools: ["edit", "bash"],
+      });
+      expect(narrowed).toMatchObject({ signatureKey: "bash|command|regex|npm test --coverage", signaturePrecision: null, sideEffect: null, relevantTools: ["bash", "edit"] });
+
+      const removed = repository.setScope(memory.id, { scopeGlob: "src/**", triggerSignature: null, relevantTools: null });
+      expect(removed).toMatchObject({ triggerSignature: null, signatureKey: "", signaturePrecision: null, sideEffect: null, relevantTools: null });
     });
 
     test("setAuthority human clears TTL columns and marks the promotion manual", () => {

@@ -69,6 +69,7 @@ export function promptLine(text: string, overrides: Partial<PromptLine> = {}): P
     text,
     correction: overrides.correction ?? 0,
     remember: overrides.remember ?? 0,
+    ...(overrides.grant !== undefined ? { grant: overrides.grant } : {}),
     ...(overrides.prompt_id !== undefined ? { prompt_id: overrides.prompt_id } : {}),
   };
 }

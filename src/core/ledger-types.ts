@@ -26,7 +26,7 @@ export const LEDGER_LIMITS = {
   error_text: 1_500,
   input_digest: 500,
   target_digest: 120,
-  /** Bytes read from the end of the ledger by pre-tool/post-tool hooks (firedKeys, lastScopeRef, pending failures). */
+  /** Bytes read from the end of the ledger by pre-tool/post-tool hooks (firedKeys, recentFires, lastScopeRef, pending failures). */
   tail_read_bytes: 256 * 1024,
   /** Bytes read by stop/precompact when closing a turn segment. */
   turn_read_bytes: 4 * 1024 * 1024,
@@ -50,6 +50,8 @@ export interface PromptLine extends LedgerLineBase {
   text: string;
   correction: 0 | 1;
   remember: 0 | 1;
+  /** 0.6.0-rc.4 §2: `detectPermissionGrant` over the prompt text; absent on lines written before rc.4. */
+  grant?: 0 | 1;
   prompt_id?: string;
 }
 

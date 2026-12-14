@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import type { EpisodeDescriptor } from "../src/core/episode-types";
-import { EXTRACTION_SCHEMA, type ExtractionFact } from "../src/core/extraction-types";
+import { EXTRACTION_SCHEMA, REJECTION_CODES, type ExtractionFact } from "../src/core/extraction-types";
 import { semanticKey } from "../src/core/ids";
 import type { LedgerLine } from "../src/core/ledger-types";
 import { HORIZONS, SIDE_EFFECTS, type TriggerSignature } from "../src/core/vocabulary";
@@ -9,12 +9,15 @@ import { buildEpisodeDescriptor } from "../src/dream/episode";
 import { buildExtractionPrompt, eventIdMap, type PromptMemory } from "../src/dream/extract/prompt";
 import { parseExtractionOutput } from "../src/dream/extract/schema";
 import {
+  collectSignatureEvidence,
   isRestatement,
   isSelfReference,
   signaturePrecision,
+  signatureSupported,
   textCitesCommand,
   validateExtraction,
   validateRawExtraction,
+  type SignatureEvidence,
   type ValidateExtractionInput,
 } from "../src/dream/extract/validate";
 import type { OffsetLedgerLine } from "../src/dream/ledger";
@@ -50,6 +53,29 @@ const s02SeqMap = seqMapOf(s02Lines);
 const scopedLines: LedgerLine[] = [...s02Lines, toolOkLine("cat src/index.ts", { seq: 2006, turn_key: "p2", scope_refs: ["src/index.ts"], program_token: "cat" })];
 const scoped = descriptorFor(scopedLines);
 const scopedSeqMap = seqMapOf(scopedLines);
+
+/** rc.4 §4.1: a correction turn whose failure is a transient retry (`npm test` exit 127, the identical `npm test` passes next) plus a package.json read. */
+const transientLines: LedgerLine[] = [
+  promptLine("don't guess at the lint script, it is documented in package.json", { seq: 3201, turn_key: "p32", correction: 1 }),
+  toolFailLine("npm test", "Exit code 127\nbash: npm: command not found", { seq: 3202, turn_key: "p32", program_token: "pm test", failure_class: "exit_127" }),
+  toolOkLine("npm test", { seq: 3203, turn_key: "p32", program_token: "pm test", resolution_of: "bash|exit_127|pm test", output_head: "Test Files  3 passed (3)" }),
+  toolOkLine("cat package.json", { seq: 3204, turn_key: "p32", scope_refs: ["package.json"], program_token: "cat" }),
+];
+const transient = descriptorFor(transientLines);
+const transientSeqMap = seqMapOf(transientLines);
+
+/** 0.6.0-rc.4 §1.2: a failing `curl -X PUT …/merge` fixed by a POST to the merge-train endpoint; the service name occurs in the lesson text only. */
+const PUT_MERGE = "curl -sS -f -X PUT https://gitlab.example.com/api/v4/projects/294/merge_requests/12/merge";
+const PUT_MERGE_11 = "curl -sS -f -X PUT https://gitlab.example.com/api/v4/projects/294/merge_requests/11/merge";
+const POST_TRAIN = "curl -sS -f -X POST https://gitlab.example.com/api/v4/projects/294/merge_trains/merge_requests/12";
+const httpLines: LedgerLine[] = [
+  promptLine("merge MR 12 in project 294", { seq: 9101, turn_key: "p91" }),
+  toolFailLine(PUT_MERGE, "Exit code 22\ncurl: (22) The requested URL returned error: 405", { seq: 9102, turn_key: "p91", program_token: "curl", exit_code: 22, failure_class: "exit_22" }),
+  toolOkLine(POST_TRAIN, { seq: 9103, turn_key: "p91", program_token: "curl", output_head: "queued", resolution_of: "bash|exit_22|curl" }),
+  assistantLine("proxy-web-server (project 294) uses merge trains: PUT .../merge_requests/12/merge returned 405, so the merge was queued with POST .../merge_trains/merge_requests/12.", { seq: 9104, turn_key: "p91" }),
+];
+const http = descriptorFor(httpLines);
+const httpSeqMap = seqMapOf(httpLines);
 
 const EXISTING = new Set(["mem-1", "0f7f2a3c-1b2d-4e5f-8a9b-0c1d2e3f4a5b"]);
 
@@ -156,6 +182,35 @@ describe("fixtures", () => {
     expect(kept.lifecycle_triggers).toEqual(["before_tool", "before_model"]);
     expect(kept.normalizedScope).toBe("src/**");
     expect(kept.semanticKey).toBe(semanticKey("pitfall", "src/**", "", kept.summary));
+  });
+
+  test("transient-retry.json (rc.4 §4.1 V14): facts whose cited failure evidence is all transient are rejected; the correction fact survives", () => {
+    expect(transient.flags).toEqual({ correction: 1, failure: 1, resolution: 1, transient_retry: 1 });
+    expect(transient.evidence_weight).toBe(1);
+    const result = validateRawExtraction({ ...baseInput(transient, transientSeqMap), raw: loadExtractionFixture("transient-retry.json") });
+    expect(result.suspect).toBe(false);
+    expect(result.outcomes).toEqual([
+      expect.objectContaining({ ordinal: 0, action: "create", outcome: "rejected", rejection: "transient_retry", detail: "every cited failure line (e3202, e3203) is a transient retry: the unchanged command succeeded with nothing between" }),
+      expect.objectContaining({ ordinal: 1, action: "propose_supersede", outcome: "rejected", rejection: "transient_retry", detail: "every cited failure line (e3202) is a transient retry: the unchanged command succeeded with nothing between" }),
+    ]);
+    expect(result.outcomes.every((outcome) => outcome.relabel === undefined)).toBe(true);
+    expect(result.accepted.map((accepted) => [accepted.ordinal, accepted.type, accepted.normalizedScope])).toEqual([[2, "policy", "package.json"]]);
+    expect(REJECTION_CODES).toContain("transient_retry");
+    expect(REJECTION_CODES.indexOf("transient_retry")).toBeGreaterThan(REJECTION_CODES.indexOf("signature_matches_resolution"));
+  });
+
+  test("http-signature-evidence.json: the HTTP regex that matches the failing curl line is accepted (V13); the service-name substring from the lesson text is rejected signature_unsupported", () => {
+    const result = validateRawExtraction({ ...baseInput(http, httpSeqMap), raw: loadExtractionFixture("http-signature-evidence.json") });
+    expect(result.suspect).toBe(false);
+    expect(result.outcomes).toEqual([expect.objectContaining({ ordinal: 1, outcome: "rejected", rejection: "signature_unsupported", relabel: "signature_unsupported" })]);
+    expect(result.accepted).toHaveLength(1);
+    const kept = result.accepted[0]!;
+    expect(kept.ordinal).toBe(0);
+    expect(kept.compiledSignature?.signature_key).toBe("bash|command|regex|-X PUT .*merge_requests/[0-9]+/merge");
+    expect(kept.relabels).toEqual([]);
+    expect(kept.signature_precision).toBe("mistake_exact");
+    expect(kept.side_effect).toBe("write");
+    expect(kept.normalizedScope).toBe("**/*");
   });
 });
 
@@ -267,7 +322,8 @@ describe("validator table (§5.6)", () => {
     expect(run([noSig({ scope_glob: "../other/**" })]).outcomes[0]).toMatchObject({ rejection: "scope_outside_repo" });
     expect(run([fact({ scope_glob: "C:/repo/**" })]).outcomes[0]).toMatchObject({ rejection: "scope_outside_repo" });
     expect(run([fact({ scope_glob: "docs/**" })]).accepted[0]?.normalizedScope).toBe("**/*");
-    expect(run([fact({ scope_glob: "docs/**", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "cat package.json" } })]).accepted[0]?.normalizedScope).toBe("docs/**");
+    // A cmd pattern naming a path keeps the extractor's scope; the cited `cat src/index.ts` line (e2006) is its V13 evidence.
+    expect(run([fact({ scope_glob: "docs/**", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "cat src/index.ts" }, evidence_refs: ["e2002", "e2006"] })]).accepted[0]?.normalizedScope).toBe("docs/**");
   });
 
   test("V4: the signature tool must be in the episode tool set (glob semantics)", () => {
@@ -335,6 +391,53 @@ describe("validator table (§5.6)", () => {
     expect(reinforce.accepted).toHaveLength(1);
   });
 
+  test("V14: the transient rejection needs create / propose_supersede, a failure kind or pitfall type, and only transient failure evidence; it sits after V12", () => {
+    const pair = (overrides: Partial<ExtractionFact>) => fact({ evidence_refs: ["e3202", "e3203"], knowledge_kind: "failure_resolution", ...overrides });
+    // reinforce never carries the rejection (V14's scope is create / propose_supersede).
+    expect(run([pair({ action: "reinforce", target_memory_id: "mem-1" })], transient, transientSeqMap).accepted).toHaveLength(1);
+    // a decision that cites the failure is neither failure_resolution nor pitfall.
+    expect(run([pair({ type: "decision", knowledge_kind: "decision", trigger_signature: null, lifecycle_triggers: ["before_model"], evidence_refs: ["e3202"] })], transient, transientSeqMap).accepted).toHaveLength(1);
+    // the seat: V14 runs after V2–V12, so a global signature-less pitfall is still V3's scope_mismatch, not transient_retry.
+    expect(run([pair({ trigger_signature: null, lifecycle_triggers: ["before_model"] })], transient, transientSeqMap).outcomes[0]).toMatchObject({ rejection: "scope_mismatch" });
+    // a signature-less pitfall scoped to the episode's own file passes V3 and reaches V14: rejected.
+    expect(run([pair({ trigger_signature: null, lifecycle_triggers: ["before_model"], scope_glob: "package.json", evidence_refs: ["e3202"] })], transient, transientSeqMap).outcomes[0]).toMatchObject({
+      rejection: "transient_retry",
+      detail: "every cited failure line (e3202) is a transient retry: the unchanged command succeeded with nothing between",
+    });
+    // a pitfall of kind correction citing the pair is still a failure lesson: rejected.
+    expect(run([pair({ knowledge_kind: "correction" })], transient, transientSeqMap).outcomes[0]).toMatchObject({ rejection: "transient_retry" });
+    // citing the correction prompt as well does not rescue it: the failure evidence is still all transient.
+    expect(run([pair({ evidence_refs: ["e3201", "e3202", "e3203"] })], transient, transientSeqMap).outcomes[0]).toMatchObject({ rejection: "transient_retry" });
+    // no failure evidence cited (the prompt and the package.json read): a correction fact is left alone, but a failure_resolution fact
+    // can only be about the episode's failures, and every one of them is transient → rejected (final review BIRTH-2).
+    const uncited: Partial<ExtractionFact> = { evidence_refs: ["e3201", "e3204"], trigger_signature: null, lifecycle_triggers: ["before_model"], type: "policy", scope_glob: "package.json" };
+    expect(run([pair({ ...uncited, knowledge_kind: "correction" })], transient, transientSeqMap).accepted).toHaveLength(1);
+    expect(run([pair({ ...uncited })], transient, transientSeqMap).outcomes[0]).toMatchObject({
+      rejection: "transient_retry",
+      detail: "a failure_resolution fact citing no tool line while every failure of the episode (bash|exit_127|pm test) is a transient retry: the unchanged command succeeded with nothing between",
+    });
+    // … and not when a genuine (non-transient) failure entry exists or the episode has no failure at all.
+    expect(run([pair({ ...uncited })], descriptorFor([...transientLines, toolFailLine("npm run lint", 'Exit code 1\nnpm ERR! Missing script: "lint"', { seq: 3205, turn_key: "p32", program_token: "pm lint", failure_class: "exit_1" })]), transientSeqMap).accepted).toHaveLength(1);
+    expect(run([pair({ ...uncited, evidence_refs: ["e3201"] })], descriptorFor([transientLines[0]!]), transientSeqMap).accepted).toHaveLength(1);
+    // a second, genuine resolution in the same episode: cited together with the pair (its tool_fail included) → not all transient; cited alone → untouched.
+    const mixedLines: LedgerLine[] = [
+      ...transientLines,
+      toolFailLine("npm run lint", 'Exit code 1\nnpm ERR! Missing script: "lint"', { seq: 3205, turn_key: "p32", program_token: "pm lint", failure_class: "exit_1" }),
+      toolOkLine("npm run lint -- --fix", { seq: 3206, turn_key: "p32", program_token: "pm lint", resolution_of: "bash|exit_1|pm lint" }),
+    ];
+    const mixed = descriptorFor(mixedLines);
+    expect(mixed.failure_signatures.map((entry) => entry.transient === true)).toEqual([true, false]);
+    expect(mixed.evidence_weight).toBe(3);
+    expect(run([pair({ evidence_refs: ["e3202", "e3203", "e3205", "e3206"] })], mixed, seqMapOf(mixedLines)).accepted).toHaveLength(1);
+    expect(run([pair({ evidence_refs: ["e3205", "e3206"], trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "npm lint" } })], mixed, seqMapOf(mixedLines)).accepted).toHaveLength(1);
+    // the genuine fix's resolving tool_ok without its tool_fail is not failure evidence (only tool_fail lines and the
+    // recorded resolving lines of transient entries count), so the set is still {e3202, e3203}: rejected.
+    expect(run([pair({ evidence_refs: ["e3202", "e3203", "e3206"] })], mixed, seqMapOf(mixedLines)).outcomes[0]).toMatchObject({
+      rejection: "transient_retry",
+      detail: "every cited failure line (e3202, e3203) is a transient retry: the unchanged command succeeded with nothing between",
+    });
+  });
+
   test("V3 for remember turns: a create that cites an explicit remember request may be a repository-wide policy without a signature; the same fact in an ordinary turn is scope_mismatch", () => {
     const rememberLines: LedgerLine[] = [
       promptLine("From now on in this repo, any new feature needs its own vitest file before the PR goes up. Remember this.", { seq: 4001, turn_key: "p40", remember: 1 }),
@@ -368,7 +471,7 @@ describe("validator table (§5.6)", () => {
     const readLines: LedgerLine[] = [...scopedLines, toolOkLine("README.md", { seq: 2007, turn_key: "p2", tool: "read", shell_dialect: null, scope_refs: ["README.md"] })];
     const readDescriptor = descriptorFor(readLines);
     const readSeqMap = seqMapOf(readLines);
-    const unhooked = run([fact({ trigger_signature: { tool: "read", target: "path", pattern_kind: "glob", pattern: "**/*.md" }, scope_glob: "**/*" })], readDescriptor, readSeqMap);
+    const unhooked = run([fact({ trigger_signature: { tool: "read", target: "path", pattern_kind: "glob", pattern: "**/*.md" }, scope_glob: "**/*", evidence_refs: ["e2002", "e2007"] })], readDescriptor, readSeqMap);
     expect(unhooked.accepted[0]).toMatchObject({ lifecycle_triggers: ["before_model"], relabels: ["tool_not_hooked"] });
     expect(unhooked.accepted[0]?.compiledSignature?.signature_key).toBe("read|path|glob|**/*.md");
 
@@ -509,8 +612,9 @@ describe("signature precision, side_effect and horizon (0.6.0-rc.2 §2)", () => 
     const cited = run([envFact(["e5203"])], descriptor, seqMap);
     expect(cited.accepted).toHaveLength(1);
     expect(cited.accepted[0]?.signature_precision).toBe("mistake_exact");
-    // Not citing the edit leaves an uncited edit of .env: matched through scope_refs[0], the input digest says nothing.
-    const uncited = run([envFact(["e5201"])], descriptor, seqMap);
+    // Not citing the mistaken edit would leave the signature unsupported (V13). An uncited second edit of .env — matched through scope_refs[0], the input digest says nothing — makes the cited mistake's pattern a noun.
+    const twice: LedgerLine[] = [...envLines, toolOkLine("(2 lines)", { seq: 5205, turn_key: "p52", tool: "edit", shell_dialect: null, scope_refs: [".env"] })];
+    const uncited = run([envFact(["e5203"])], descriptorFor(twice), seqMapOf(twice));
     expect(uncited.accepted[0]?.signature_precision).toBe("noun");
     // A glob covering every tool does see the read.
     const anyTool = run([{ ...envFact(["e5203"]), trigger_signature: { tool: "*", target: "path", pattern_kind: "glob", pattern: "**/.env" } }], descriptor, seqMap);
@@ -678,9 +782,16 @@ describe("signature precision for correction_for episodes (union mode; review V2
   ];
   const promptOnlyDescriptor = descriptorFor(promptOnly, { correction_for: corrected.id });
   const promptOnlySeqMap = seqMapOf(promptOnly);
+  // The same prompt-only correction quoting the command: leg (d) of V13 carries the signature when no tool line exists anywhere.
+  const quotingPromptOnly: LedgerLine[] = [
+    promptLine("아니, git push upstream 말고 origin 으로만 해", { seq: 5111, turn_key: "p51q", correction: 1 }),
+    assistantLine("Understood: pushes go to origin only.", { seq: 5112, turn_key: "p51q" }),
+  ];
+  const quotingDescriptor = descriptorFor(quotingPromptOnly, { correction_for: corrected.id });
+  const quotingSeqMap = seqMapOf(quotingPromptOnly);
   // Variant B: the correcting turn also runs the fix.
   const withFix: LedgerLine[] = [
-    promptLine("아니, upstream 말고 origin 으로만 push 해", { seq: 5201, turn_key: "p52", correction: 1 }),
+    promptLine("아니, git push upstream 말고 origin 으로만 해", { seq: 5201, turn_key: "p52", correction: 1 }),
     toolOkLine("git push origin main", { seq: 5202, turn_key: "p52", program_token: "git push" }),
     assistantLine("Pushed to origin.", { seq: 5203, turn_key: "p52" }),
   ];
@@ -698,7 +809,7 @@ describe("signature precision for correction_for episodes (union mode; review V2
     });
 
   test("the layout is union mode: the corrected turn's tool set admits the uncited signature that a tool-less turn would reject", () => {
-    expect(run([remoteFact("git push")], promptOnlyDescriptor, promptOnlySeqMap, { correctionForEpisode }).accepted).toHaveLength(1);
+    expect(run([remoteFact("git push")], promptOnlyDescriptor, promptOnlySeqMap, { correctionForEpisode, contextLines: toolLines(correctedLines) }).accepted).toHaveLength(1);
     expect(run([remoteFact("git push")], descriptorFor(promptOnly), promptOnlySeqMap).outcomes[0]).toMatchObject({ rejection: "signature_tool" });
   });
 
@@ -711,7 +822,7 @@ describe("signature precision for correction_for episodes (union mode; review V2
     expect(exact.accepted).toHaveLength(1);
     expect(exact.accepted[0]?.signature_precision).toBe("mistake_exact");
     // Without the corrected turn's lines nothing is tested anywhere: the vacuous mistake_exact, the design's letter (s01 / s11).
-    const vacuous = run([remoteFact("git push")], promptOnlyDescriptor, promptOnlySeqMap, { correctionForEpisode });
+    const vacuous = run([remoteFact("git push", { evidence_refs: ["e5111"] })], quotingDescriptor, quotingSeqMap, { correctionForEpisode });
     expect(vacuous.accepted[0]?.signature_precision).toBe("mistake_exact");
   });
 
@@ -849,12 +960,179 @@ describe("intersection-set precedence (§5.6)", () => {
     const seqMap = seqMapOf(s01Lines);
     const union = { scope_refs: ["src/db/store.ts"], tools: ["bash"] };
     const uncitedSignature = fact({ evidence_refs: ["e1001"], trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git push --force" }, knowledge_kind: "correction" });
-    expect(run([uncitedSignature], descriptor, seqMap, { correctionForEpisode: union }).accepted).toHaveLength(1);
+    const unionContext: LedgerLine[] = [toolOkLine("git push --force origin main", { seq: 1099, turn_key: "p0", program_token: "git push" })];
+    expect(run([uncitedSignature], descriptor, seqMap, { correctionForEpisode: union, contextLines: unionContext }).accepted).toHaveLength(1);
     const scopeFromUnion = fact({ evidence_refs: ["e1001"], trigger_signature: null, lifecycle_triggers: ["before_model"], scope_glob: "src/db/**", knowledge_kind: "correction" });
     expect(run([scopeFromUnion], descriptor, seqMap, { correctionForEpisode: union }).accepted).toHaveLength(1);
     const editSignature = fact({ evidence_refs: ["e1001"], trigger_signature: { tool: "edit", target: "path", pattern_kind: "glob", pattern: "src/db/**" }, knowledge_kind: "correction" });
     expect(run([editSignature], descriptor, seqMap, { correctionForEpisode: union }).outcomes[0]).toMatchObject({ rejection: "signature_tool" });
     // an empty union falls back to the tool-less rule (citation required)
     expect(run([uncitedSignature], descriptor, seqMap, { correctionForEpisode: { scope_refs: [], tools: [] } }).outcomes[0]).toMatchObject({ rejection: "signature_tool" });
+  });
+});
+
+describe("V13 signature evidence (0.6.0-rc.4 §1.2)", () => {
+  const regex = (pattern: string): TriggerSignature => ({ tool: "bash", target: "command", pattern_kind: "regex", pattern, side_effect: "write" });
+  const substring = (pattern: string): TriggerSignature => ({ tool: "bash", target: "command", pattern_kind: "substring", pattern });
+  const cmd = (pattern: string): TriggerSignature => ({ tool: "bash", target: "command", pattern_kind: "cmd", pattern, side_effect: "write" });
+  const mergeFact = (overrides: Partial<ExtractionFact> = {}) =>
+    fact({
+      summary: "Queue merges on project 294 through the merge train API; a direct PUT to the merge endpoint returns 405.",
+      details: "The project runs merge trains; the merge endpoint rejects a plain PUT.",
+      trigger_signature: regex("-X PUT .*merge_requests/[0-9]+/merge"),
+      evidence_refs: ["e9102", "e9103"],
+      knowledge_kind: "failure_resolution",
+      aliases: ["merge train"],
+      ...overrides,
+    });
+
+  test("the code sits right after signature_matches_resolution in REJECTION_CODES", () => {
+    expect(REJECTION_CODES.indexOf("signature_unsupported")).toBe(REJECTION_CODES.indexOf("signature_matches_resolution") + 1);
+  });
+
+  test("(a) an HTTP regex that matches the failing curl line passes and keeps mistake_exact; a regex over a path the line never ran is unsupported", () => {
+    const supported = run([mergeFact()], http, httpSeqMap);
+    expect(supported.accepted).toHaveLength(1);
+    expect(supported.accepted[0]).toMatchObject({ relabels: [], signature_precision: "mistake_exact", side_effect: "write" });
+    expect(supported.accepted[0]?.compiledSignature?.pattern_kind).toBe("regex");
+    // `[0-9]+` is accepted exactly because the real id was there; `/approve` was never called.
+    const wrongPath = run([mergeFact({ trigger_signature: regex("-X PUT .*merge_requests/[0-9]+/approve") })], http, httpSeqMap);
+    expect(wrongPath.accepted).toEqual([]);
+    expect(wrongPath.outcomes[0]).toMatchObject({ ordinal: 0, outcome: "rejected", rejection: "signature_unsupported", relabel: "signature_unsupported", detail: expect.stringContaining("matches none of the fact's mistaken lines") });
+  });
+
+  test("a lesson-text-only pattern (the service name, `scenarios`) is dropped: before_tool-only → rejected; with before_model the signature goes and V11 / scope run again", () => {
+    const lessonOnly = mergeFact({ summary: "proxy-web-server merges go through the merge train API, never a direct PUT to the merge endpoint.", trigger_signature: substring("proxy-web-server"), evidence_refs: ["e9102", "e9104"] });
+    expect(run([lessonOnly], http, httpSeqMap).outcomes[0]).toMatchObject({ outcome: "rejected", rejection: "signature_unsupported", relabel: "signature_unsupported" });
+    expect(run([mergeFact({ summary: "Run the replay scenarios before merging; the suite guards the merge-train rule.", trigger_signature: substring("scenarios"), evidence_refs: ["e9102"] })], http, httpSeqMap).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
+    // Not before_tool-only: the signature is dropped; a repository-wide pitfall without one is scope_mismatch (V3), as today.
+    expect(run([{ ...lessonOnly, lifecycle_triggers: ["before_tool", "before_model"] }], http, httpSeqMap).outcomes[0]).toMatchObject({ outcome: "rejected", rejection: "scope_mismatch", relabel: "signature_unsupported" });
+    // A decision may be repository-wide without a signature: it survives signature-less, and V11 moves its before_tool to before_model.
+    const decision = run([{ ...lessonOnly, type: "decision", knowledge_kind: "decision", lifecycle_triggers: ["before_tool", "before_model"] }], http, httpSeqMap);
+    expect(decision.accepted[0]).toMatchObject({ trigger_signature: null, compiledSignature: null, signature_precision: null, side_effect: "read", lifecycle_triggers: ["before_model"], relabels: ["signature_unsupported", "tool_not_hooked"] });
+  });
+
+  // A silent mistake (no failure): the push to upstream succeeded.
+  const silentLines: LedgerLine[] = [
+    promptLine("deploy the service", { seq: 9201, turn_key: "p92" }),
+    toolOkLine("git push upstream main", { seq: 9202, turn_key: "p92", program_token: "git push" }),
+    assistantLine("Pushed to upstream.", { seq: 9203, turn_key: "p92" }),
+  ];
+  const upstreamFact = (refs: string[]) =>
+    fact({ summary: "Push to origin only; a push to upstream is silently ignored by CI, which deploys from origin.", details: "The upstream remote is a read-only mirror.", trigger_signature: cmd("git push upstream"), evidence_refs: refs, knowledge_kind: "correction", aliases: ["push"] });
+
+  test("(c) outside union mode a cited tool_ok that resolved nothing is the mistake; uncited, the same line proves nothing", () => {
+    expect(run([upstreamFact(["e9202"])], descriptorFor(silentLines), seqMapOf(silentLines)).accepted[0]).toMatchObject({ relabels: [], signature_precision: "mistake_exact" });
+    expect(run([upstreamFact(["e9201"])], descriptorFor(silentLines), seqMapOf(silentLines)).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
+  });
+
+  test("(b) in union mode the corrected turn's tool lines are the evidence; (d) a correction prompt counts only when it quotes the command", () => {
+    const corrected: LedgerLine[] = [promptLine("push the branch", { seq: 9301, turn_key: "p93" }), toolOkLine("git push upstream main", { seq: 9302, turn_key: "p93", program_token: "git push" })];
+    const correcting: LedgerLine[] = [promptLine("아니, upstream 말고 origin 으로만 해", { seq: 9401, turn_key: "p94", correction: 1 }), assistantLine("Understood.", { seq: 9402, turn_key: "p94" })];
+    const descriptor = descriptorFor(correcting, { correction_for: "episode-prev" });
+    const seqMap = seqMapOf(correcting);
+    const union = { scope_refs: [], tools: ["bash"] };
+    const remoteFact = upstreamFact(["e9401"]);
+    expect(run([remoteFact], descriptor, seqMap, { correctionForEpisode: union, contextLines: corrected.filter((line) => line.kind === "tool_ok") }).accepted[0]).toMatchObject({ relabels: [], signature_precision: "mistake_exact" });
+    expect(run([remoteFact], descriptor, seqMap, { correctionForEpisode: union }).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
+    const quoting: LedgerLine[] = [promptLine("아니, git push upstream 말고 origin 으로만 해", { seq: 9501, turn_key: "p95", correction: 1 }), assistantLine("Understood.", { seq: 9502, turn_key: "p95" })];
+    expect(run([upstreamFact(["e9501"])], descriptorFor(quoting, { correction_for: "episode-prev" }), seqMapOf(quoting), { correctionForEpisode: union }).accepted).toHaveLength(1);
+  });
+
+  test("(d) under the remember flag: a toolless prompt the hook flagged without an explicit request (`절대 …`) carries the signature it quotes; citing the assistant line instead leaves nothing", () => {
+    // `detectRemember` (signals.ts) flags `절대`; `detectRememberRequest` (remember.ts) needs `기억해` or `앞으로` + a rule cue, so this is no remember create and V13 judges it.
+    const forbidLines: LedgerLine[] = [
+      promptLine("절대 npm test 금지", { seq: 9701, turn_key: "p97", remember: 1 }),
+      assistantLine("Understood: npm test is off limits here.", { seq: 9702, turn_key: "p97" }),
+    ];
+    const forbidDescriptor = descriptorFor(forbidLines);
+    expect(forbidDescriptor.flags).toEqual({ remember: 1 });
+    const forbidden = fact({ summary: "Never run npm test in this repository; the scripts are defined for pnpm.", details: "The user forbade npm test outright.", evidence_refs: ["e9701"], knowledge_kind: "correction", aliases: ["npm test 금지"] });
+    expect(run([forbidden], forbidDescriptor, seqMapOf(forbidLines)).accepted[0]).toMatchObject({ relabels: [], signature_precision: "mistake_exact", normalizedScope: "**/*" });
+    expect(run([{ ...forbidden, evidence_refs: ["e9702"] }], forbidDescriptor, seqMapOf(forbidLines)).outcomes[0]).toMatchObject({ rejection: "signature_unsupported", relabel: "signature_unsupported" });
+  });
+
+  test("a create citing an explicit remember request is exempt (`git commit` ran nowhere, replay s13); the same fact citing only the tool line is not", () => {
+    const rememberLines: LedgerLine[] = [
+      promptLine("앞으로 커밋하기 전에 꼭 pnpm lint를 돌려. 기억해.", { seq: 9601, turn_key: "p96", remember: 1 }),
+      toolOkLine("pnpm lint", { seq: 9602, turn_key: "p96", program_token: "pm lint", output_head: "ok" }),
+    ];
+    const remembered = fact({ type: "policy", summary: "Run pnpm lint before every git commit in this repository.", details: "Lint must pass before a commit is made.", trigger_signature: { tool: "bash", target: "command", pattern_kind: "cmd", pattern: "git commit" }, evidence_refs: ["e9601"], knowledge_kind: "convention", aliases: ["커밋 전 린트"] });
+    expect(run([remembered], descriptorFor(rememberLines), seqMapOf(rememberLines)).accepted[0]).toMatchObject({ relabels: [], signature_precision: "mistake_exact" });
+    expect(run([{ ...remembered, evidence_refs: ["e9602"] }], descriptorFor(rememberLines), seqMapOf(rememberLines)).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
+  });
+
+  test("(d) a path target: the flagged prompt leg resolves through extractScopeRefs; url / any targets match the digest like command", () => {
+    // (i) path via the correction prompt: the prompt names the file the glob covers. The turn carries an edit of another file so
+    // the episode's tool set holds `edit` (a tool-less turn would need the literal pattern in the prompt, V4's citation rule).
+    const envPrompt: LedgerLine[] = [
+      promptLine("아니, src/config/.env 는 건드리지 마 — .env.example 을 써", { seq: 9801, turn_key: "p98", correction: 1 }),
+      toolOkLine("(2 lines)", { seq: 9802, turn_key: "p98", tool: "edit", shell_dialect: null, scope_refs: ["src/config/.env.example"] }),
+      assistantLine("Understood: .env.example edited, .env left alone.", { seq: 9803, turn_key: "p98" }),
+    ];
+    const envFact = (pattern: string) =>
+      fact({
+        summary: "Edit .env.example for new settings; src/config/.env is local only and never reaches the team.",
+        details: "The user forbade touching the real env file.",
+        trigger_signature: { tool: "edit", target: "path", pattern_kind: "glob", pattern },
+        relevant_tools: ["edit"],
+        evidence_refs: ["e9801"],
+        knowledge_kind: "correction",
+        aliases: ["env file"],
+      });
+    const envDescriptor = descriptorFor(envPrompt);
+    expect(envDescriptor.flags).toEqual({ correction: 1 });
+    const envAccepted = run([envFact("**/.env")], envDescriptor, seqMapOf(envPrompt));
+    expect(envAccepted.accepted).toHaveLength(1);
+    expect(envAccepted.accepted[0]).toMatchObject({ relabels: [] });
+    expect(run([envFact("**/*.lock")], envDescriptor, seqMapOf(envPrompt)).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
+    // (ii) url via the failing fetch line: the digest is the url, matched like a command.
+    const fetchLines: LedgerLine[] = [
+      promptLine("check the incident list", { seq: 9901, turn_key: "p99" }),
+      toolFailLine("https://status.internal.example.com/api/v1/incidents", "403 Forbidden", { seq: 9902, turn_key: "p99", tool: "fetch", host_tool: "WebFetch", shell_dialect: null, program_token: null }),
+      assistantLine("The status API refuses the anonymous call.", { seq: 9903, turn_key: "p99" }),
+    ];
+    const fetchFact = (pattern: string) =>
+      fact({
+        summary: "The internal status API needs the service token; an anonymous fetch is refused with 403.",
+        details: "Pass the STATUS_TOKEN header on every call to the status host.",
+        trigger_signature: { tool: "fetch", target: "url", pattern_kind: "substring", pattern },
+        relevant_tools: ["fetch"],
+        evidence_refs: ["e9902"],
+        knowledge_kind: "correction",
+        aliases: ["status api"],
+      });
+    expect(run([fetchFact("status.internal.example.com")], descriptorFor(fetchLines), seqMapOf(fetchLines)).accepted).toHaveLength(1);
+    expect(run([fetchFact("status.other.example.com")], descriptorFor(fetchLines), seqMapOf(fetchLines)).outcomes[0]).toMatchObject({ rejection: "signature_unsupported" });
+  });
+
+  test("reinforce and propose_stale facts are never judged (their signature never changes a stored row)", () => {
+    expect(run([mergeFact({ action: "propose_stale", target_memory_id: "mem-1", trigger_signature: substring("proxy-web-server") })], http, httpSeqMap).accepted).toHaveLength(1);
+    expect(run([mergeFact({ action: "reinforce", target_memory_id: "mem-1", trigger_signature: substring("proxy-web-server") })], http, httpSeqMap).accepted).toHaveLength(1);
+  });
+
+  test("the exported helpers: collectSignatureEvidence gathers (a)–(d), signatureSupported judges them", () => {
+    const digests = (evidence: SignatureEvidence): string[] => evidence.toolLines.map((line) => line.input_digest);
+    const compiled = run([mergeFact()], http, httpSeqMap).accepted[0]!.compiledSignature!;
+    const evidence = collectSignatureEvidence(compiled, ["e9102", "e9103"], httpSeqMap);
+    expect(digests(evidence)).toEqual([PUT_MERGE]);
+    expect(evidence).toMatchObject({ promptText: null, promptFlagged: false });
+    expect(signatureSupported(compiled, evidence)).toBe(true);
+    const cited = collectSignatureEvidence(compiled, ["e9101"], httpSeqMap, { promptFlagged: true });
+    expect(cited).toMatchObject({ promptText: "merge MR 12 in project 294", promptFlagged: true });
+    expect(digests(cited)).toEqual([PUT_MERGE]);
+    // The prompt leg uses the V4 citation rule: a regex literal is never quoted in prose.
+    expect(signatureSupported(compiled, { toolLines: [], promptText: "merge MR 12 in project 294", promptFlagged: true })).toBe(false);
+    // Union mode: the corrected turn's tool lines (both kinds) join leg (a).
+    const union = collectSignatureEvidence(compiled, ["e9103"], httpSeqMap, { union: true, contextLines: [toolFailLine(PUT_MERGE_11, "Exit code 22", { seq: 9000, turn_key: "p90", program_token: "curl" })] });
+    expect(digests(union)).toEqual([PUT_MERGE, PUT_MERGE_11]);
+    // Rule 2's exception holds for leg (b) too: a subagent's call in the corrected turn is no evidence.
+    const subagent = collectSignatureEvidence(compiled, ["e9103"], httpSeqMap, { union: true, contextLines: [toolFailLine(PUT_MERGE_11, "Exit code 22", { seq: 9000, turn_key: "p90", program_token: "curl", agent_id: "sub-1" })] });
+    expect(digests(subagent)).toEqual([PUT_MERGE]);
+    // Leg (c) is an ordinary-turn rule: in union mode a cited tool_ok of the correcting turn is the fix, not the mistake.
+    const silentSeqMap = seqMapOf(silentLines);
+    const upstream = run([upstreamFact(["e9202"])], descriptorFor(silentLines), silentSeqMap).accepted[0]!.compiledSignature!;
+    expect(digests(collectSignatureEvidence(upstream, ["e9202"], silentSeqMap))).toEqual(["git push upstream main"]);
+    expect(digests(collectSignatureEvidence(upstream, ["e9202"], silentSeqMap, { union: true }))).toEqual([]);
   });
 });

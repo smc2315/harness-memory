@@ -7,7 +7,7 @@ import type { LifecycleTrigger, MemoryType } from "../db/schema/types";
 import type { CanonicalToolFamily, ExtractedKnowledgeKind, Horizon, TriggerSignature } from "./vocabulary";
 
 /** Bump when the prompt or schema changes in a way that should re-run old episodes. */
-export const EXTRACTOR_VERSION = "2026.11.v2";
+export const EXTRACTOR_VERSION = "2026.12.v3";
 
 export const EXTRACTION_LIMITS = {
   max_facts: 8,
@@ -128,7 +128,7 @@ export const EXTRACTION_SCHEMA: Readonly<Record<string, unknown>> = {
 
 export const EXTRACTION_SCHEMA_JSON = JSON.stringify(EXTRACTION_SCHEMA);
 
-/** Per-fact rejection codes (V1–V12 of §5.6; V12 added in the verification round). */
+/** Per-fact rejection codes (V1–V12 of §5.6; V12 added in the verification round; V13 0.6.0-rc.4 §1.2; V14 0.6.0-rc.4 §4.1). */
 export const REJECTION_CODES = [
   "schema", // V1
   "evidence_ref", // V2
@@ -143,6 +143,8 @@ export const REJECTION_CODES = [
   "duplicate_in_batch", // V9
   "trigger_unreachable", // V10 (signature dropped and nothing left for before_tool)
   "signature_matches_resolution", // V12 (the signature would fire on the command that fixed the cited failure)
+  "signature_unsupported", // V13 (0.6.0-rc.4 §1.2: the signature matches none of the fact's mistaken lines and nothing is left for before_tool)
+  "transient_retry", // V14 (0.6.0-rc.4 §4.1: every cited failure line is the unchanged command succeeding on retry)
   "low_confidence",
   "skipped_recent_reject",
 ] as const;
@@ -165,7 +167,7 @@ export interface FactOutcome {
   memory_id?: string;
   proposal_id?: string;
   rejection?: RejectionCode;
-  /** e.g. `tool_not_hooked`, `policy_to_pitfall`, `signature_dropped`, `kind_without_signal` (0.6.0-rc.3 §1.2) */
+  /** e.g. `tool_not_hooked`, `policy_to_pitfall`, `signature_dropped`, `kind_without_signal` (0.6.0-rc.3 §1.2), `signature_unsupported` (0.6.0-rc.4 §1.2) */
   relabel?: string;
   detail?: string;
 }

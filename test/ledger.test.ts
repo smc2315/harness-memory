@@ -229,6 +229,32 @@ describe("deriveTailState (§6.2 step 4)", () => {
     expect(failureKeyOf({ tool: "edit", scope_refs: [], program_token: null })).toBe("edit|");
     expect(firedKey("m", "bash")).toBe("m|bash");
   });
+
+  test("recentFires maps every fired memory id in the tail to its newest fired ts — any turn, any enforcement; rule-only lines add nothing", () => {
+    // mem-x fired in the closed turn: outside firedKeys, inside recentFires.
+    const state = deriveTailState(lines, { turnStartOffset: secondTurnStart });
+    expect([...state.recentFires.entries()].sort()).toEqual([
+      ["mem-x", "2026-11-08T09:00:02.000Z"],
+      ["mem-y", "2026-11-08T09:00:06.000Z"],
+      ["mem-z", "2026-11-08T09:00:06.000Z"],
+    ]);
+    expect(state.firedKeys.has("mem-x|bash")).toBe(false);
+
+    const repeated = withOffsets([
+      firedLine(["mem-a"], { turn_key: "t3", seq: 1, ts: "2026-11-08T09:00:00.000Z", enforcement: "advise", decision: "none", delivery: "with_result" }),
+      firedLine(["mem-a", "mem-b"], { turn_key: "t3", seq: 2, ts: "2026-11-08T10:30:00.000Z" }),
+      // A later line with an older stamp never moves an entry backwards.
+      firedLine(["mem-a"], { turn_key: "t4", seq: 3, ts: "2026-11-08T10:00:00.000Z" }),
+      firedLine([], { turn_key: "t4", seq: 4, ts: "2026-11-08T11:00:00.000Z", rule_codes: ["MANUAL_PRUNE"] }),
+    ]);
+    const recent = deriveTailState(repeated, { turnStartOffset: repeated[3]!.offset }).recentFires;
+    expect([...recent.entries()].sort()).toEqual([
+      ["mem-a", "2026-11-08T10:30:00.000Z"],
+      ["mem-b", "2026-11-08T10:30:00.000Z"],
+    ]);
+    expect(recent.has("rule:MANUAL_PRUNE")).toBe(false);
+    expect(deriveTailState([], { turnStartOffset: 0 }).recentFires.size).toBe(0);
+  });
 });
 
 describe("classifyFailure / failureSignature / parseExitCode", () => {

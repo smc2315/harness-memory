@@ -19,9 +19,9 @@ import { probeGuidance } from "../src/cli/lib/diagnostics";
 import type { InstallManifest } from "../src/cli/lib/manifest";
 import { GIT_EXCLUDE_LINE, STATE_GITIGNORE_CONTENT, stableExecPath } from "../src/cli/lib/paths";
 import { listHarnessHooks } from "../src/cli/lib/settings";
-import { DEFAULT_CONFIG, loadConfig } from "../src/core/config";
+import { DEFAULT_CONFIG, DEFAULT_TTL, loadConfig } from "../src/core/config";
 import { TARGET_USER_VERSION } from "../src/core/paths";
-import type { ProbeResult } from "../src/core/vocabulary";
+import { MEMORY_TYPES, type ProbeResult } from "../src/core/vocabulary";
 import { getMeta } from "../src/db/meta";
 import { loadSqlJs } from "../src/db/sqlite";
 import type { ExtractionProvider } from "../src/dream/extract/providers";
@@ -102,6 +102,19 @@ function seedPreviousInstall(target: CliProject, version: string | null, config:
   return text;
 }
 
+/**
+ * Claude Code's auto-memory directory of `target` — the directory `detectAutoMemory` finds under CLAUDE_CONFIG_DIR — with its
+ * index file (`withIndex` false: the bare directory). Returns the directory as written (compare through `canonicalDirectory`).
+ */
+function seedAutoMemory(target: CliProject, withIndex = true): string {
+  const dir = join(target.configDir, "projects", projectSlug(target.root), "memory");
+  mkdirSync(dir, { recursive: true });
+  if (withIndex) writeFileSync(join(dir, "MEMORY.md"), "# Memory index\n\n- [Terminals](no-terminating-terminals.md) — never close terminals without asking\n", "utf8");
+  return dir;
+}
+
+const AUTO_MEMORY_LIST = ["pitfall", "policy", "workflow"];
+
 const INSTALL_ARGS = ["install", "--host", "claude", "--skip-probe", "--skip-self-test"] as const;
 
 describe("hm install --host claude", () => {
@@ -143,6 +156,12 @@ describe("hm install --host claude", () => {
     expect(existsSync(project.paths.snapshotActive)).toBe(true);
     expect(existsSync(project.paths.snapshotLexical)).toBe(true);
     expect(readJson(project.paths.config).schema).toBe("config.v1");
+    // 0.6.0-rc.4: a fresh config.json is the whole DEFAULT_CONFIG, new knobs included; the allow-list reads back as all five.
+    const written = readJson<{ before_tool: { advise_repeat_hours: number }; before_model: { min_term_matches: number }; ttl: unknown }>(project.paths.config);
+    expect(written.before_tool.advise_repeat_hours).toBe(4);
+    expect(written.before_model.min_term_matches).toBe(2);
+    expect(written.ttl).toEqual(DEFAULT_TTL);
+    expect(loadConfig(project.paths.config).extraction.auto_activate_types).toEqual([...MEMORY_TYPES]);
     // A fresh install gets rc.2's default level and has nothing to migrate.
     expect(report.config).toEqual({ path: project.paths.config, created: true, embeddings_enabled: false, autonomy_level: "full", autonomy_level_migrated_from: null });
     const db = await readUserVersion(project.paths.db);
@@ -315,6 +334,11 @@ describe("hm install --host claude", () => {
     expect(config.retention.candidate_days).toBe(60);
     // rc.2's keys are still absent from the file and come from the defaults, as for every rc.1 config.
     expect(config.dream.full_sweep_per_run).toBe(DEFAULT_CONFIG.dream.full_sweep_per_run);
+    // … and so are rc.4's: the rc.1 file names none of them (RC1_CONFIG stays what rc.1 wrote), the loaded config carries the defaults.
+    expect(config.before_tool.advise_repeat_hours).toBe(4);
+    expect(config.before_model.min_term_matches).toBe(2);
+    expect(config.extraction.auto_activate_types).toEqual([...MEMORY_TYPES]);
+    expect(config.ttl).toEqual(DEFAULT_TTL);
     // Exactly one value changed: not the key order, not the formatting, not the hand-set retention.
     expect(readFileSync(project.paths.config, "utf8")).toBe(before.replace('"autonomy_level": "standard"', '"autonomy_level": "full"'));
     // The manifest now names this build, which is not one the migration applies to: a re-run has nothing to do.
@@ -467,6 +491,9 @@ describe("hm install --host claude", () => {
     const result = await runHm(project, ["install", "--host", "claude", "--skip-probe", "--skip-self-test", "--json"]);
     expect(result.code).toBe(0);
     expect(result.json<InstallReport>().auto_memory).toEqual({ dir: canonicalDirectory(memoryDir), notes: 1 });
+    // The first run (no auto-memory yet) wrote DEFAULT_CONFIG whole, key included — an explicit value, so this run defaults nothing (design §4.2).
+    expect(result.json<InstallReport>().auto_activate_types_defaulted).toBeNull();
+    expect(readJson<{ extraction: { auto_activate_types: string[] } }>(project.paths.config).extraction.auto_activate_types).toEqual([...MEMORY_TYPES]);
     const text = await runHm(project, ["install", "--host", "claude", "--skip-probe", "--skip-self-test"]);
     expect(text.code).toBe(0);
     expect(text.stdout).toContain("`hm import --from auto-memory` turns Claude Code's 1 auto-memory feedback note into human memories");
@@ -493,6 +520,123 @@ describe("hm install --host claude", () => {
     const report = result.json<InstallReport>();
     expect(report.ok).toBe(false);
     expect(existsSync(project.paths.manifest)).toBe(true);
+  });
+});
+
+describe("hm install: extraction.auto_activate_types default (design §4.2)", () => {
+  test("(a) a fresh install with Claude Code auto-memory present writes the recommended list and says so on the config line", async () => {
+    const dir = seedAutoMemory(project);
+    const result = await runHm(project, [...INSTALL_ARGS, "--json"]);
+    expect(result.code).toBe(0);
+    const report = result.json<InstallReport>();
+    expect(report.config.created).toBe(true);
+    expect(report.auto_memory).toEqual({ dir: canonicalDirectory(dir), notes: 0 });
+    expect(report.auto_activate_types_defaulted).toEqual(AUTO_MEMORY_LIST);
+    expect(readJson<{ extraction: { auto_activate_types: string[] } }>(project.paths.config).extraction.auto_activate_types).toEqual(AUTO_MEMORY_LIST);
+    expect(loadConfig(project.paths.config).extraction.auto_activate_types).toEqual(AUTO_MEMORY_LIST);
+
+    // The text line, on a second fresh project (a re-run on the first would find the key present and say nothing).
+    const fresh = createCliProject();
+    try {
+      seedAutoMemory(fresh);
+      const text = await runHm(fresh, [...INSTALL_ARGS]);
+      expect(text.code).toBe(0);
+      const configLine = text.stdout.split("\n").find((line) => line.trim().startsWith("config")) ?? "";
+      expect(configLine.trim()).toBe(
+        `config      ${fresh.paths.config} (created); embeddings off; autonomy_level full; extraction.auto_activate_types defaulted to pitfall, policy, workflow (auto-memory detected)`
+      );
+    } finally {
+      fresh.cleanup();
+    }
+  });
+
+  test("(b) without auto-memory an rc.1 config keeps the key absent, and the loader supplies all five types", async () => {
+    const before = seedPreviousInstall(project, "0.6.0-rc.1", RC1_CONFIG);
+    const result = await runHm(project, [...INSTALL_ARGS, "--json"]);
+    expect(result.code).toBe(0);
+    expect(result.json<InstallReport>().auto_memory).toBeNull();
+    expect(result.json<InstallReport>().auto_activate_types_defaulted).toBeNull();
+    // Only the rc.1 → rc.2 autonomy flip touched the file; the allow-list key is still absent …
+    expect(readFileSync(project.paths.config, "utf8")).toBe(before.replace('"autonomy_level": "standard"', '"autonomy_level": "full"'));
+    expect(readJson<{ extraction: Record<string, unknown> }>(project.paths.config).extraction).not.toHaveProperty("auto_activate_types");
+    // … and the loader's default is all five types in the vocabulary's order.
+    expect(loadConfig(project.paths.config).extraction.auto_activate_types).toEqual([...MEMORY_TYPES]);
+    const text = await runHm(project, [...INSTALL_ARGS]);
+    const configLine = text.stdout.split("\n").find((line) => line.trim().startsWith("config")) ?? "";
+    expect(configLine).not.toContain("auto_activate_types");
+  });
+
+  test("(c) an explicit value is never overridden, even with auto-memory present", async () => {
+    seedAutoMemory(project);
+    const before = seedPreviousInstall(project, "0.6.0-rc.3", {
+      ...RC1_CONFIG,
+      autonomy_level: "full",
+      extraction: { ...(RC1_CONFIG.extraction as Record<string, unknown>), auto_activate_types: ["decision"] },
+    });
+    const result = await runHm(project, [...INSTALL_ARGS, "--json"]);
+    expect(result.code).toBe(0);
+    expect(result.json<InstallReport>().auto_memory).not.toBeNull();
+    expect(result.json<InstallReport>().auto_activate_types_defaulted).toBeNull();
+    expect(readFileSync(project.paths.config, "utf8")).toBe(before);
+    expect(loadConfig(project.paths.config).extraction.auto_activate_types).toEqual(["decision"]);
+  });
+
+  test("(d) an rc.1 config without the key gets the list once; the re-run finds the key present and leaves the file alone", async () => {
+    seedAutoMemory(project);
+    seedPreviousInstall(project, "0.6.0-rc.1", RC1_CONFIG);
+    const first = await runHm(project, [...INSTALL_ARGS, "--json"]);
+    expect(first.code).toBe(0);
+    expect(first.json<InstallReport>().config.autonomy_level_migrated_from).toBe("standard");
+    expect(first.json<InstallReport>().auto_activate_types_defaulted).toEqual(AUTO_MEMORY_LIST);
+    const written = readJson<{ autonomy_level: string; extraction: { auto_activate_types: string[]; max_runs_per_day: number }; retention: { candidate_days: number } }>(project.paths.config);
+    expect(written.autonomy_level).toBe("full");
+    expect(written.extraction.auto_activate_types).toEqual(AUTO_MEMORY_LIST);
+    // The merge is one level deep: `extraction` keeps its other keys, the hand-set retention survives.
+    expect(written.extraction.max_runs_per_day).toBe(40);
+    expect(written.retention.candidate_days).toBe(60);
+    const afterFirst = readFileSync(project.paths.config, "utf8");
+
+    const second = await runHm(project, [...INSTALL_ARGS, "--json"]);
+    expect(second.code).toBe(0);
+    expect(second.json<InstallReport>().auto_activate_types_defaulted).toBeNull();
+    expect(readFileSync(project.paths.config, "utf8")).toBe(afterFirst);
+  });
+
+  test("(e') an `extraction` that is not an object is replaced by the patch, not spread into (deferred T15 F1: `[\"x\"]` used to come back as `{\"0\":\"x\",…}`)", async () => {
+    mkdirSync(project.paths.dir, { recursive: true });
+    writeFileSync(project.paths.config, `${JSON.stringify({ schema: "config.v1", extraction: ["x"] }, null, 2)}\n`, "utf8");
+    seedAutoMemory(project);
+    const result = await runHm(project, [...INSTALL_ARGS, "--json"]);
+    expect(result.code).toBe(0);
+    expect(result.json<InstallReport>().config.created).toBe(false);
+    expect(result.json<InstallReport>().auto_activate_types_defaulted).toEqual(AUTO_MEMORY_LIST);
+    expect(readJson<{ extraction: Record<string, unknown> }>(project.paths.config).extraction).toEqual({ auto_activate_types: AUTO_MEMORY_LIST });
+    expect(loadConfig(project.paths.config).extraction.auto_activate_types).toEqual(AUTO_MEMORY_LIST);
+  });
+
+  test("(g) a malformed config.json counts as missing: the file is recreated from the defaults with the list (deferred T15 F2)", async () => {
+    mkdirSync(project.paths.dir, { recursive: true });
+    writeFileSync(project.paths.config, "{", "utf8");
+    seedAutoMemory(project);
+    const result = await runHm(project, [...INSTALL_ARGS, "--json"]);
+    expect(result.code).toBe(0);
+    const report = result.json<InstallReport>();
+    expect(report.config.created).toBe(true);
+    expect(report.auto_activate_types_defaulted).toEqual(AUTO_MEMORY_LIST);
+    expect(readJson<{ extraction: { auto_activate_types: string[] } }>(project.paths.config).extraction.auto_activate_types).toEqual(AUTO_MEMORY_LIST);
+    expect(loadConfig(project.paths.config).extraction.auto_activate_types).toEqual(AUTO_MEMORY_LIST);
+  });
+
+  test("(f) a memory/ directory without its MEMORY.md index is reported for the import hint but does not default the list", async () => {
+    const dir = seedAutoMemory(project, false);
+    const result = await runHm(project, [...INSTALL_ARGS, "--json"]);
+    expect(result.code).toBe(0);
+    const report = result.json<InstallReport>();
+    // `locateAutoMemory` needs only the directory; the default needs the index Claude Code actually loads.
+    expect(report.auto_memory).toEqual({ dir: canonicalDirectory(dir), notes: 0 });
+    expect(report.auto_activate_types_defaulted).toBeNull();
+    // A fresh file: DEFAULT_CONFIG whole, all five types written explicitly.
+    expect(readJson<{ extraction: { auto_activate_types: string[] } }>(project.paths.config).extraction.auto_activate_types).toEqual([...MEMORY_TYPES]);
   });
 });
 

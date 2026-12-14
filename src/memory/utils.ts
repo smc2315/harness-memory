@@ -1,11 +1,15 @@
 import { createHash } from "crypto";
 
 import type { LifecycleTrigger, MemoryType } from "../db/schema/types";
+import { createDeterministicId } from "../core/ids";
 import {
   PATTERN_KINDS,
   SIGNATURE_TARGETS,
   type TriggerSignature,
 } from "../core/vocabulary";
+
+/** Defined in src/core/ids.ts since 0.6.0-rc.4 (hook-bundle reachable); kept exported here for the memory barrel. */
+export { createDeterministicId };
 
 const LIFECYCLE_TRIGGER_ORDER: readonly LifecycleTrigger[] = [
   "session_start",
@@ -37,18 +41,6 @@ function normalizeContentText(value: string): string {
 
 function isLifecycleTrigger(value: string): value is LifecycleTrigger {
   return LIFECYCLE_TRIGGER_SET.has(value);
-}
-
-function formatUuidFromBytes(bytes: Uint8Array): string {
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-
-  return [
-    hex.slice(0, 8),
-    hex.slice(8, 12),
-    hex.slice(12, 16),
-    hex.slice(16, 20),
-    hex.slice(20, 32),
-  ].join("-");
 }
 
 export function sortLifecycleTriggers(
@@ -150,16 +142,6 @@ export function createMemoryIdentityKey(input: MemoryIdentityInput): string {
   });
 
   return createHash("sha256").update(normalized, "utf8").digest("hex");
-}
-
-export function createDeterministicId(seed: string): string {
-  const digest = createHash("sha256").update(seed, "utf8").digest();
-  const bytes = Uint8Array.from(digest.subarray(0, 16));
-
-  bytes[6] = (bytes[6] & 0x0f) | 0x50;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-
-  return formatUuidFromBytes(bytes);
 }
 
 export function createMemoryId(contentHash: string): string {

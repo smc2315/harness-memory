@@ -221,6 +221,15 @@ describe("worker extract", () => {
     expect(provider.probes).toBe(0);
   });
 
+  test("a raw file cached under the previous EXTRACTOR_VERSION (2026.11.v2) is not reused: the provider is called again", async () => {
+    const descriptor = queueEpisode(s01);
+    writeFileSync(rawFile(paths, extractionRunId(descriptor.id, "2026.11.v2")), JSON.stringify(outputFixture([factFixture({ evidence_refs: ["e1"] })])));
+    const provider = fakeProvider({ probe: "ok", extract: () => ({ status: "ok", raw: JSON.stringify(outputFixture([factFixture({ evidence_refs: ["e1"] })])) }) });
+    const result = await worker({ provider });
+    expect(result.processed[0]).toMatchObject({ status: "ok", fromCache: false, created: [expect.any(String)] });
+    expect(provider.extracts).toEqual([descriptor.id]);
+  });
+
   test("a failing probe leaves episodes queued without burning an attempt and is retried after ten minutes", async () => {
     const descriptor = queueEpisode(s01);
     const provider = fakeProvider({ probe: "not_logged_in" });

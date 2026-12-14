@@ -85,6 +85,7 @@ function normalizedFixture(input: { summary: string; details?: string; aliases?:
     knowledgeKind: "correction",
     failureClasses: [],
     relabels: [],
+    grant: false,
   };
 }
 
@@ -97,11 +98,11 @@ function bareFailureLines(turnKey: string, seqBase: number): LedgerLine[] {
   ];
 }
 
-/** A push to the protected branch that fails, then the branch push that resolves it (evidence_weight 2, flags.resolution). */
-function protectedPushLines(turnKey: string, seqBase: number): LedgerLine[] {
+/** A push to the protected branch that fails, then the branch push that resolves it (evidence_weight 2, flags.resolution); `command` is the failing push a claim's signature must match (V13). */
+function protectedPushLines(turnKey: string, seqBase: number, command = "git push origin main"): LedgerLine[] {
   return [
     promptLine("push the fix", { seq: seqBase, turn_key: turnKey }),
-    toolFailLine("git push origin main", "remote: error: GH006: Protected branch update failed for refs/heads/main", {
+    toolFailLine(command, "remote: error: GH006: Protected branch update failed for refs/heads/main", {
       seq: seqBase + 1,
       turn_key: turnKey,
       program_token: "git",
@@ -598,7 +599,7 @@ describe("rc.2 birth columns (design §2–§3): precision, side effect and hori
       },
     ];
     for (const entry of cases) {
-      const caseLines = protectedPushLines(entry.turnKey, entry.seqBase);
+      const caseLines = protectedPushLines(entry.turnKey, entry.seqBase, entry.fact.trigger_signature!.pattern);
       const result = applyObjectRun({ descriptor: descriptorFromLines(caseLines, { sessionId: entry.session, turnKey: entry.turnKey }), lines: caseLines, output: outputFixture([entry.fact]), config: entry.config, now: isoPlus(REPLAY_NOW, { hours: 1 }) });
       expect(result.report.created, entry.turnKey).toHaveLength(1);
       expect(memories.getById(result.report.created[0]!), entry.turnKey).toMatchObject({ status: "active", enforcement: "advise" });

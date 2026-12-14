@@ -19,14 +19,14 @@ import { dirname, join, resolve } from "node:path";
 
 import { DEFAULT_CONFIG, loadConfig, mergeConfig, type HarnessConfig } from "../../core/config";
 import { EXIT_CODES } from "../../core/errors";
-import { stateDirectories, type HarnessPaths } from "../../core/paths";
-import type { AutonomyLevel, ProbeResult } from "../../core/vocabulary";
+import { stateDirectories, TARGET_USER_VERSION, type HarnessPaths } from "../../core/paths";
+import type { AutonomyLevel, MemoryType, ProbeResult } from "../../core/vocabulary";
 import { META_KEYS, MetaRepository } from "../../db/repositories/meta";
 import type { Store } from "../../db/store";
 import { normalizeProbe, selectProvider, writeProbeCache, type ExtractionProvider } from "../../dream/extract/providers";
 import type { CommandContext, NpmRunResult } from "../context";
 import { flagBoolean, flagString, type OptionSpecs } from "../lib/args";
-import { AUTO_MEMORY_DEFAULT_TYPES, listAutoMemoryNotes, locateAutoMemory, selectAutoMemoryNotes } from "../lib/auto-memory";
+import { AUTO_MEMORY_ACTIVATE_TYPES, AUTO_MEMORY_DEFAULT_TYPES, AUTO_MEMORY_INDEX_FILE, listAutoMemoryNotes, locateAutoMemory, selectAutoMemoryNotes } from "../lib/auto-memory";
 import { probeGuidance, readSnapshotFacts } from "../lib/diagnostics";
 import { readManifest, sha256File, writeManifest, type InstallManifest, type ManifestFile } from "../lib/manifest";
 import { formatMs, pluralize } from "../lib/output";
@@ -48,14 +48,18 @@ import {
   detectClaudeVersion,
   findGitBash,
   HOOK_REGISTRATIONS,
+  listHarnessHooks,
   mergeHarnessHooks,
   readSettingsFile,
   writeSettingsFile,
+  type HarnessHookEntry,
   type HookCommandSpec,
   type HookForm,
   type HookShell,
+  type SettingsFile,
 } from "../lib/settings";
 import { CLI_LOCK_WAIT_MS, createCliStore, EXIT_USAGE } from "../lib/store";
+import { compareSemver, parseSemver } from "../lib/version";
 
 export const installOptions: OptionSpecs = {
   host: { type: "string", description: "Host to install for (this build: claude)", placeholder: "claude" },
@@ -86,6 +90,8 @@ export interface InstallReport {
    * null otherwise.
    */
   config: { path: string; created: boolean; embeddings_enabled: boolean; autonomy_level: AutonomyLevel; autonomy_level_migrated_from: "standard" | null };
+  /** The `extraction.auto_activate_types` this run wrote because the project's auto-memory index exists and the key was absent (`autoActivateTypesMigration`); null when nothing was written. */
+  auto_activate_types_defaulted: MemoryType[] | null;
   embeddings: { requested: boolean; installed: boolean; output: string | null };
   database: { path: string; user_version: number; migrated_from: number | null; backup: string | null; snapshot_built: boolean };
   snapshot_counts: { active: number; candidates: number; unreachable: number } | null;
@@ -143,17 +149,23 @@ function defaultRunNpm(args: readonly string[], cwd: string): NpmRunResult {
   }
 }
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
 /** The parsed `config.json` when it holds a JSON object; null when the file is missing, malformed or not an object. */
-function readConfigRecord(file: string): Record<string, unknown> | null {
+export function readConfigRecord(file: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 
-/** Writes defaults when missing; merges `patch` into the existing file otherwise (unknown keys are kept). */
+/**
+ * Writes defaults when missing; merges `patch` into the existing file otherwise (unknown keys are kept). A patch spreads
+ * one level into a plain object only: an `extraction` that is an array or a string is replaced, never spread into
+ * (`["x"]` used to come back as `{"0":"x", …}`).
+ */
 export function ensureConfigFile(paths: HarnessPaths, patch: Record<string, unknown> | null): { created: boolean; config: HarnessConfig } {
   const existing = readConfigRecord(paths.config);
   const created = existing === null;
@@ -161,7 +173,7 @@ export function ensureConfigFile(paths: HarnessPaths, patch: Record<string, unkn
   if (patch !== null) {
     for (const [key, value] of Object.entries(patch)) {
       const current = next[key];
-      next[key] = typeof current === "object" && current !== null && typeof value === "object" && value !== null ? { ...(current as object), ...(value as object) } : value;
+      next[key] = isPlainObject(current) && isPlainObject(value) ? { ...current, ...value } : value;
     }
   }
   if (created || patch !== null) {
@@ -172,42 +184,20 @@ export function ensureConfigFile(paths: HarnessPaths, patch: Record<string, unkn
 }
 
 /** The pre-release that made `full` the default: every 0.6.0 pre-release sorting before it wrote `standard` instead. */
-const FULL_AUTONOMY_PRERELEASE = ["rc", "2"] as const;
-
-/**
- * Semver §11.4 for pre-release identifier lists: numeric identifiers compare numerically and sort before alphanumeric
- * ones, alphanumeric ones compare in ASCII order, and when every shared identifier is equal the shorter list sorts first.
- */
-function comparePrereleaseIdentifiers(left: readonly string[], right: readonly string[]): number {
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    const a = left[index];
-    const b = right[index];
-    if (a === undefined || b === undefined) return a === undefined ? -1 : 1;
-    const aNumeric = /^\d+$/.test(a);
-    const bNumeric = /^\d+$/.test(b);
-    if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
-    if (aNumeric) {
-      const delta = Number(a) - Number(b);
-      if (delta !== 0) return delta < 0 ? -1 : 1;
-    } else if (a !== b) {
-      return a < b ? -1 : 1;
-    }
-  }
-  return 0;
-}
+const FULL_AUTONOMY_VERSION = "0.6.0-rc.2";
 
 /**
  * True for the builds whose `hm install` wrote `"autonomy_level": "standard"` into a fresh config.json as the default:
  * every 0.6.0 pre-release before rc.2 (`0.6.0-rc.1`, the one that shipped; also `0.6.0-rc.0`, `0.6.0-dev.3`, `0.6.0-alpha`).
  * False for the release (`0.6.0`), rc.2 and later pre-releases (`0.6.0-rc.10`), every other core (`0.5.1`, `0.6.1`, `1.0.0`)
- * and anything that is not a version — the safe side, since a false negative only leaves a file alone. Build metadata
- * (`+…`) is ignored. `compareVersions` (lib/settings.ts) cannot stand in: it reads digit groups only, so there `0.6.0`
- * sorts before `0.6.0-rc.2` and `0.6.0-dev.3` after it.
+ * and anything that is not a version — the safe side, since a false negative only leaves a file alone.
  */
 export function isPreFullAutonomyVersion(version: string): boolean {
-  const match = /^0\.6\.0-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)(?:\+[0-9A-Za-z.-]+)?$/.exec(version.trim());
-  if (match === null) return false;
-  return comparePrereleaseIdentifiers(match[1]!.split("."), FULL_AUTONOMY_PRERELEASE) < 0;
+  const parsed = parseSemver(version);
+  if (parsed === null || parsed.prerelease.length === 0) return false;
+  const [major, minor, patch] = parsed.core;
+  if (major !== 0 || minor !== 6 || patch !== 0) return false;
+  return compareSemver(version, FULL_AUTONOMY_VERSION) < 0;
 }
 
 /**
@@ -221,6 +211,69 @@ export function isPreFullAutonomyVersion(version: string): boolean {
 export function autonomyLevelMigration(configFile: string, previous: InstallManifest | null): "standard" | null {
   if (previous === null || !isPreFullAutonomyVersion(previous.version)) return null;
   return readConfigRecord(configFile)?.autonomy_level === "standard" ? "standard" : null;
+}
+
+/**
+ * Design §4.2: where Claude Code's auto-memory is on, the recommended allow-list is AUTO_MEMORY_ACTIVATE_TYPES. Written only
+ * when the project's auto-memory INDEX exists (`memory/MEMORY.md` itself — `detectAutoMemory` needs only the directory) and
+ * the pre-existing config file (if any) has no `extraction.auto_activate_types` key, so an explicit value (hand-written, or
+ * the whole DEFAULT_CONFIG an earlier install wrote) is never overridden. Runs before `ensureConfigFile` writes. Returns the
+ * list to write, or null for "leave the file".
+ */
+export function autoActivateTypesMigration(configFile: string, autoMemory: InstallReport["auto_memory"]): MemoryType[] | null {
+  if (autoMemory === null || !existsSync(join(autoMemory.dir, AUTO_MEMORY_INDEX_FILE))) return null;
+  const extraction = readConfigRecord(configFile)?.extraction;
+  if (typeof extraction === "object" && extraction !== null && !Array.isArray(extraction) && "auto_activate_types" in extraction) return null;
+  return [...AUTO_MEMORY_ACTIVATE_TYPES];
+}
+
+/** `settings` entries that match the manifest exactly (same node and hook script) per registered event. */
+export function compareRegistration(manifest: InstallManifest, entries: readonly HarnessHookEntry[]): { missing: string[]; mismatched: string[]; duplicates: string[] } {
+  const missing: string[] = [];
+  const mismatched: string[] = [];
+  const duplicates: string[] = [];
+  for (const event of manifest.events) {
+    const matches = entries.filter((entry) => entry.claudeEvent === event);
+    if (matches.length === 0) {
+      missing.push(event);
+      continue;
+    }
+    if (matches.length > 1) duplicates.push(event);
+    const exact = matches.some((entry) => entry.script === manifest.hook_script && entry.node === manifest.node);
+    if (!exact) mismatched.push(event);
+  }
+  return { missing, mismatched, duplicates };
+}
+
+/**
+ * What a re-run of `hm install` would change in this project, one line each — the detail of `hm doctor`'s `install.version`
+ * warning (design §6.1): the rc.1 → rc.2 `autonomy_level` flip, the §4.2 allow-list default, a pending schema migration,
+ * hook registrations that differ from the manifest. Computed from the same functions install uses; read-only.
+ */
+export function pendingInstallChanges(
+  ctx: Pick<CommandContext, "paths" | "env" | "platform">,
+  manifest: InstallManifest | null,
+  db: { migrationNeeded: boolean; userVersion: number | null }
+): string[] {
+  const lines: string[] = [];
+  if (autonomyLevelMigration(ctx.paths.config, manifest) === "standard") lines.push("autonomy_level standard → full");
+  const allowList = autoActivateTypesMigration(ctx.paths.config, detectAutoMemory(ctx));
+  if (allowList !== null) lines.push(`extraction.auto_activate_types → ${JSON.stringify(allowList)} (auto-memory detected)`);
+  if (db.migrationNeeded) lines.push(`schema v${String(db.userVersion ?? "?")} → v${String(TARGET_USER_VERSION)}`);
+  if (manifest !== null) {
+    let settings: SettingsFile["settings"] | null = null;
+    try {
+      settings = readSettingsFile(manifest.settings_file).settings;
+    } catch {
+      // a settings file that cannot be read or parsed is install.settings's finding (readSettingsFacts reports it FAIL in the same doctor run), not this list's
+    }
+    if (settings !== null) {
+      const diff = compareRegistration(manifest, listHarnessHooks(settings));
+      const differing = new Set([...diff.missing, ...diff.mismatched, ...diff.duplicates]).size;
+      if (differing > 0) lines.push(`hook registration differs (${pluralize(differing, "event")})`);
+    }
+  }
+  return lines;
 }
 
 /**
@@ -334,7 +387,7 @@ export function renderInstallReport(report: InstallReport): string[] {
   lines.push(
     `  config      ${report.config.path}${report.config.created ? " (created)" : ""}; embeddings ${report.config.embeddings_enabled ? "enabled" : "off"}; autonomy_level ${report.config.autonomy_level}${
       migratedLevel === null ? "" : ` (a pre-rc.2 install (0.6.0-rc.1) wrote "${migratedLevel}" — set "autonomy_level": "${migratedLevel}" in config.json to keep the review gate)`
-    }`
+    }${report.auto_activate_types_defaulted === null ? "" : `; extraction.auto_activate_types defaulted to ${report.auto_activate_types_defaulted.join(", ")} (auto-memory detected)`}`
   );
   if (report.git_exclude !== null) {
     lines.push(`  git         ${GIT_EXCLUDE_LINE} ${report.git_exclude.added ? "added to" : "already in"} ${report.git_exclude.path}`);
@@ -393,6 +446,8 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
   // What the last install left behind (null on a first install): the version that wrote config.json's defaults, and
   // what that run created, so a re-run's manifest keeps the record uninstall needs. Read before anything is rewritten.
   const previous = readManifest(ctx.paths.manifest);
+  // Read-only look under the host's config directory: drives the §4.2 allow-list default below and the import hint in the report.
+  const autoMemory = detectAutoMemory(ctx);
 
   // 1 directories (+ .gitignore) + config
   for (const dir of stateDirectories(ctx.paths)) mkdirSync(dir, { recursive: true });
@@ -417,6 +472,8 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
   }
   const autonomyMigratedFrom = autonomyLevelMigration(ctx.paths.config, previous);
   if (autonomyMigratedFrom !== null) configPatch = { ...(configPatch ?? {}), autonomy_level: "full" satisfies AutonomyLevel };
+  const autoActivateDefault = autoActivateTypesMigration(ctx.paths.config, autoMemory);
+  if (autoActivateDefault !== null) configPatch = { ...(configPatch ?? {}), extraction: { auto_activate_types: autoActivateDefault } };
   const configFile = ensureConfigFile(ctx.paths, configPatch);
   const config = loadConfig(ctx.paths.config);
 
@@ -516,13 +573,14 @@ export async function runInstall(ctx: CommandContext): Promise<number> {
       autonomy_level: config.autonomy_level,
       autonomy_level_migrated_from: autonomyMigratedFrom,
     },
+    auto_activate_types_defaulted: autoActivateDefault,
     embeddings,
     database: { path: ctx.paths.db, user_version: database.userVersion, migrated_from: database.migratedFrom, backup: database.backup, snapshot_built: database.snapshotBuilt },
     snapshot_counts:
       snapshotFacts.counts === null ? null : { active: snapshotFacts.counts.active, candidates: snapshotFacts.counts.candidates, unreachable: snapshotFacts.counts.unreachable },
     git_exclude: gitExclude,
     git_ignore: gitIgnore,
-    auto_memory: detectAutoMemory(ctx),
+    auto_memory: autoMemory,
     manifest: ctx.paths.manifest,
     probe,
     self_test: selfTest,

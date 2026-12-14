@@ -215,6 +215,10 @@ export interface LexicalHit {
   id: string;
   /** Raw MiniSearch BM25 score. */
   score: number;
+  /** MiniSearch `SearchResult.queryTerms`: the query terms that matched this row, each once (a prefix query `moto` is listed as `moto`). */
+  queryTerms: string[];
+  /** MiniSearch `SearchResult.match`: matched index term → fields (`summary`, `details`, `aliases`) it occurred in. */
+  match: Record<string, string[]>;
 }
 
 export interface LexicalSearcher {
@@ -226,13 +230,31 @@ export interface LexicalSearcher {
   readonly tokenizer: string | undefined;
 }
 
-interface MiniSearchLike {
-  search(query: string): Array<{ id: unknown; score: number }>;
+/** What a `LexicalSearcher` needs from MiniSearch: a loaded `lexical.v1.json` index or one built in memory (CLI fallback). */
+export interface LexicalIndexLike {
+  search(query: string): Array<{ id: unknown; score: number; queryTerms: string[]; match: Record<string, string[]> }>;
   readonly documentCount: number;
 }
 
 interface MiniSearchModule {
-  default: { loadJS(js: unknown, options: unknown): MiniSearchLike };
+  default: { loadJS(js: unknown, options: unknown): LexicalIndexLike };
+}
+
+/** Wraps a MiniSearch index as the searcher the hooks and `hm memory:why --prompt` use; the only place `LexicalHit`s are filled. */
+export function lexicalSearcherFromIndex(index: LexicalIndexLike, meta: { dbGeneration: number; recentSummaries?: readonly RecentSummary[]; tokenizer?: string }): LexicalSearcher {
+  return {
+    documentCount: index.documentCount,
+    dbGeneration: meta.dbGeneration,
+    recentSummaries: [...(meta.recentSummaries ?? [])],
+    tokenizer: meta.tokenizer,
+    search(query: string, limit: number): LexicalHit[] {
+      if (query.trim().length === 0 || limit <= 0) return [];
+      return index
+        .search(query)
+        .slice(0, limit)
+        .map((hit) => ({ id: String(hit.id), score: hit.score, queryTerms: [...hit.queryTerms], match: { ...hit.match } }));
+    },
+  };
 }
 
 function isLexicalSnapshot(value: unknown): value is LexicalSnapshot {
@@ -252,21 +274,7 @@ export async function readLexicalSnapshot(paths: Pick<HarnessPaths, "snapshotLex
     const mod = (await import("minisearch")) as unknown as MiniSearchModule;
     const tokenizer = typeof parsed.tokenizer === "string" ? parsed.tokenizer : undefined;
     const index = mod.default.loadJS(parsed.index, lexicalOptionsFor(tokenizer));
-    const recentSummaries = parsed.recent_summaries;
-    const dbGeneration = parsed.db_generation;
-    return {
-      documentCount: index.documentCount,
-      dbGeneration,
-      recentSummaries,
-      tokenizer,
-      search(query: string, limit: number): LexicalHit[] {
-        if (query.trim().length === 0 || limit <= 0) return [];
-        return index
-          .search(query)
-          .slice(0, limit)
-          .map((hit) => ({ id: String(hit.id), score: hit.score }));
-      },
-    };
+    return lexicalSearcherFromIndex(index, { dbGeneration: parsed.db_generation, recentSummaries: parsed.recent_summaries, tokenizer });
   } catch {
     return null;
   }

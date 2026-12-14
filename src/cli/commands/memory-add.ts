@@ -6,7 +6,6 @@
  * Re-adding a fact whose earlier rows are rejected/superseded revives it (`reviveTerminal`).
  */
 
-import { compileSignature } from "../../activation/signature";
 import { toolGlobFamilies } from "../../activation/tool-vocabulary";
 import { EXIT_CODES } from "../../core/errors";
 import { normalizeScopeGlob } from "../../core/ids";
@@ -16,13 +15,9 @@ import {
   isGlobalScope,
   LIFECYCLE_TRIGGERS,
   MEMORY_TYPES,
-  PATTERN_KINDS,
-  SIGNATURE_TARGETS,
   type Enforcement,
   type LifecycleTrigger,
   type MemoryType,
-  type PatternKind,
-  type SignatureTarget,
   type TriggerSignature,
 } from "../../core/vocabulary";
 import { MemoryRepository, type CreateMemoryInput, type MemoryRecord } from "../../memory/repository";
@@ -31,7 +26,7 @@ import type { CommandContext } from "../context";
 import { flagBoolean, flagNumber, flagString, type OptionSpecs } from "../lib/args";
 import { guard, usageError } from "../lib/cli-error";
 import { writeDb } from "../lib/db-access";
-import { promoteMemory } from "../lib/memory-actions";
+import { compileSignatureSpec, promoteMemory } from "../lib/memory-actions";
 import { memoryLine, memoryToJson, type MemoryJson } from "../lib/memory-render";
 import { parseEnum, parseEnumList, splitList } from "../lib/options";
 
@@ -53,28 +48,7 @@ export const memoryAddOptions: OptionSpecs = {
 
 export const MEMORY_ADD_SOURCE_REF = "cli:memory:add";
 
-/** `[!]tool:target:kind:pattern` → TriggerSignature (the pattern may itself contain colons). */
-export function parseSignatureSpec(spec: string): TriggerSignature {
-  let text = spec.trim();
-  let negate = false;
-  if (text.startsWith("!")) {
-    negate = true;
-    text = text.slice(1);
-  }
-  const parts = text.split(":");
-  if (parts.length < 4) throw usageError(`--signature needs tool:target:kind:pattern, got '${spec}'`, "example: bash:command:cmd:npm test");
-  const [tool, target, kind, ...rest] = parts;
-  const pattern = rest.join(":").trim();
-  if (tool!.trim().length === 0 || pattern.length === 0) throw usageError(`--signature needs a tool and a pattern, got '${spec}'`);
-  const signature: TriggerSignature = {
-    tool: tool!.trim().toLowerCase(),
-    target: parseEnum<SignatureTarget>(target!, SIGNATURE_TARGETS, "--signature target"),
-    pattern_kind: parseEnum<PatternKind>(kind!, PATTERN_KINDS, "--signature kind"),
-    pattern,
-  };
-  if (negate) signature.negate = true;
-  return signature;
-}
+export { parseSignatureSpec } from "../lib/memory-actions";
 
 export function defaultTriggers(type: MemoryType, hasSignature: boolean, scopeGlob: string): LifecycleTrigger[] {
   if (hasSignature) return ["before_tool"];
@@ -106,11 +80,9 @@ export function buildMemoryAddInput(ctx: CommandContext): { input: CreateMemoryI
   let signatureKey = "";
   const signatureSpec = flagString(ctx.args, "signature");
   if (signatureSpec !== null) {
-    triggerSignature = parseSignatureSpec(signatureSpec);
-    const compiled = compileSignature(triggerSignature);
-    if (!compiled.ok) throw usageError(`--signature rejected (${compiled.code}): ${compiled.detail}`);
-    signatureKey = compiled.compiled.signature_key;
-    triggerSignature = { ...triggerSignature, tool: compiled.compiled.tool };
+    const { signature, compiled } = compileSignatureSpec(signatureSpec);
+    triggerSignature = signature;
+    signatureKey = compiled.signature_key;
   }
   const hasSignature = triggerSignature !== null;
 

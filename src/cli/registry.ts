@@ -1,5 +1,5 @@
 /**
- * The 33 commands of spec §11, grouped as the spec lists them. Commands this build does not ship
+ * The 35 commands of spec §11 (its 33 plus `recall` and 0.6.0-rc.4's `memory:edit`), grouped as the spec lists them. Commands this build does not ship
  * (Phase C) stay registered so `hm <name>` explains itself and exits 2 instead of "unknown command".
  * Phase C adds an implementation by filling `run` in `COMMAND_RUNNERS` (one module per command under
  * `src/cli/commands/`).
@@ -16,6 +16,7 @@ import { dreamOptions, extractOptions, runDream, runExtract } from "./commands/e
 import { importOptions, runImport } from "./commands/import";
 import { installOptions, runInstall } from "./commands/install";
 import { memoryAddOptions, runMemoryAdd } from "./commands/memory-add";
+import { memoryEditOptions, runMemoryEdit } from "./commands/memory-edit";
 import { memoryExportOptions, memoryExportSkillOptions, runMemoryExport, runMemoryExportSkill } from "./commands/memory-export";
 import { memoryHistoryOptions, memoryTraceOptions, runMemoryHistory, runMemoryTrace } from "./commands/memory-history";
 import { memoryListOptions, runMemoryList } from "./commands/memory-list";
@@ -92,7 +93,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     name: "memory:list",
     group: "memory",
     summary: "List memories",
-    usage: "[--status <s>] [--type <t>] [--authority <a>] [--source <k>] [--scope <glob>] [--unconfirmed] [--contested] [--limit <n>]",
+    usage: "[--status <s>] [--type <t>] [--authority <a>] [--source <k>] [--scope <glob>] [--unconfirmed] [--contested] [--never-fired] [--signature-unsupported] [--limit <n>]",
     options: memoryListOptions,
     run: runMemoryList,
   },
@@ -111,6 +112,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
   { name: "memory:reject", group: "memory", summary: "Reject a candidate memory", usage: "<id> [--note <text>]", options: memoryRejectOptions, run: runMemoryReject },
   { name: "memory:restore", group: "memory", summary: "Restore a superseded or stale memory to active", usage: "<id>", options: memoryRestoreOptions, run: runMemoryRestore },
   { name: "memory:enforce", group: "memory", summary: "Set the enforcement level of a memory (makes it human)", usage: "<id> <advise|confirm|soft_deny|deny>", options: memoryEnforceOptions, run: runMemoryEnforce },
+  { name: "memory:edit", group: "memory", summary: "Narrow a memory's trigger signature (makes it human)", usage: "<id> --signature <spec> [--scope <glob>] [--triggers <a,b>]", options: memoryEditOptions, run: runMemoryEdit },
   { name: "memory:history", group: "memory", summary: "Transitions, provenance and legacy dream history of a memory", usage: "<id>", options: memoryHistoryOptions, run: runMemoryHistory },
   { name: "memory:export", group: "memory", summary: "Deterministic SQL dump of the database", usage: "[--out <file>]", options: memoryExportOptions, run: runMemoryExport },
   { name: "memory:export-skill", group: "memory", summary: "Export mature memories as SKILL.md files", usage: "[--out <dir>] [--min-confidence <n>] [--min-importance <n>]", options: memoryExportSkillOptions, run: runMemoryExportSkill },
@@ -118,8 +120,8 @@ export const COMMANDS: readonly CommandDefinition[] = [
   {
     name: "memory:why",
     group: "memory",
-    summary: "Explain what would fire for a tool call",
-    usage: "--tool <name> --target <text> [--input <json>] [--session <key>] [--permission-mode <m>]",
+    summary: "Explain what would fire for a tool call, or what before_model injects for a prompt",
+    usage: "--tool <name> --target <text> [--input <json>] [--session <key>] [--permission-mode <m>] | --prompt <text>",
     options: memoryWhyOptions,
     run: runMemoryWhy,
   },

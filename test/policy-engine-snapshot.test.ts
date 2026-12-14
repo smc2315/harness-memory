@@ -121,7 +121,7 @@ describe("PolicyEngine.fromSnapshotRules with the snapshot's memories", () => {
       fixtureRule({ id: "rule-force", rule_code: "POL-pol-force-before_tool", memory_id: "pol-force", tool_pattern: "bash", target_kind: "command", pattern_kind: "regex", arg_pattern: "git push.*--force", enforcement: "soft_deny" }),
     ];
     const loaded = load([envPolicy, forcePolicy], rules);
-    const tailState = { firedKeys: new Set<string>(), lastScopeRef: null };
+    const tailState = { firedKeys: new Set<string>(), lastScopeRef: null, recentFires: new Map<string, string>() };
 
     const env = decideBeforeTool({
       loaded,

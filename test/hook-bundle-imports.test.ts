@@ -67,6 +67,16 @@ describe("hook bundle import graph", () => {
     expect(names).toContain("adapters/hook-core.ts");
   });
 
+  test("the hook graph carries no module under src/db, src/memory or src/promotion (plan Global Constraints; 0.6.0-rc.4 final review HOOK-2)", () => {
+    // Value imports only: STATIC_IMPORT skips `import type`, so a type-only edge into the repository layer is allowed.
+    // The pure helpers the hooks share with the promotion layer live under src/core (ttl.ts, remember.ts, ids.ts).
+    const { files } = walk(resolve(SRC, "hook.ts"));
+    const names = [...files].map((file) => file.slice(SRC.length + 1).replace(/\\/g, "/"));
+    expect(names.filter((name) => /^(?:db|memory|promotion)\//.test(name))).toEqual([]);
+    expect(names).toContain("core/ttl.ts");
+    expect(names).toContain("core/remember.ts");
+  });
+
   test("the embedding helper entry reaches transformers only through a dynamic import", () => {
     const { packages } = walk(resolve(SRC, "embed-helper.ts"));
     for (const name of FORBIDDEN_STATIC) expect(packages.get(name) ?? []).toEqual([]);

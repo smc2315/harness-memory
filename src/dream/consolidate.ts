@@ -17,7 +17,9 @@
  *       proposals close as expired(full_autonomy), and each resolution / activation runs in its own SAVEPOINT (a throw
  *       costs that row and lands in sweptErrors). Runs before (2)/(3) so a candidate that passes today is activated
  *       rather than expired.
- *   (2) TTL: correction / failure_resolution auto rows open a `revalidate` proposal, other auto rows → stale(ttl_expired)
+ *   (2) TTL: correction / failure_resolution auto rows open a `revalidate` proposal — except, under `full`, a never-fired
+ *       single-episode row with no open revalidate proposal, which goes stale(ttl_expired) directly (0.6.0-rc.4 §5.1) —
+ *       other auto rows → stale(ttl_expired)
  *   (3) auto candidates older than retention.candidate_days → rejected(expiry); proposals past expires_at → expired
  *       (an expired revalidate stales its row)
  *   (5) auto↔auto near-duplicates (Jaccard ≥ 0.8 or cosine ≥ 0.92) → `merge` proposal only
@@ -99,6 +101,8 @@ export interface DreamReport {
   downgraded: string[];
   revalidateProposals: string[];
   staled: string[];
+  /** 0.6.0-rc.4 §5.1 (`full` only): never-fired single-episode correction / failure_resolution rows staled at their TTL instead of getting a revalidate proposal. */
+  staledUnused: string[];
   rejectedCandidates: string[];
   expiredProposals: string[];
   staledByExpiry: string[];
@@ -147,11 +151,11 @@ function writeAudit(db: SqlJsDatabase, eventType: string, id: string, summary: s
 // Steps on the database
 // ---------------------------------------------------------------------------------------------
 
-function fireAndOverride(db: SqlJsDatabase, repository: MemoryRepository, now: string, report: DreamReport): boolean {
+function fireAndOverride(db: SqlJsDatabase, repository: MemoryRepository, config: HarnessConfig, now: string, report: DreamReport): boolean {
   let changed = false;
   for (const memory of repository.list({ authority: "auto", status: LIVE_STATUSES })) {
     if (memory.status === "active" && memory.lastFiredAt !== null) {
-      const extended = extendTtlOnFire(db, memory.id, { lastFiredAt: memory.lastFiredAt });
+      const extended = extendTtlOnFire(db, memory.id, { lastFiredAt: memory.lastFiredAt, ttl: config.ttl });
       if (extended.applied) {
         report.ttlExtended.push(memory.id);
         changed = true;
@@ -204,10 +208,11 @@ function closeActivationProposals(repository: MemoryRepository, proposals: Propo
  * The decideTier input the sweep builds from a stored row: the sweep's own budget on every cap (never the extraction
  * day caps), `originDecisionMarker` from the row's origin provenance (0.6.0-rc.3 §1.1: a decision-born rule row at
  * evidence_score 0 passes the evidence step without being rewritten), never a replacement row (a contested
- * replacement is judged on its own merits, §2.1 rule 5), and the stored text scanned again — the validator rejected
- * unsafe facts when the row was written, but legacy / imported text never passed it.
+ * replacement is judged on its own merits, §2.1 rule 5), the allow-list (0.6.0-rc.4 §4.2,
+ * `extraction.auto_activate_types`, which `passesTier` therefore follows), and the stored text scanned again — the
+ * validator rejected unsafe facts when the row was written, but legacy / imported text never passed it.
  */
-function sweepTierInput(memory: MemoryRecord, provenance: ProvenanceRepository, remaining: number, now: string): DecideTierInput {
+function sweepTierInput(memory: MemoryRecord, provenance: ProvenanceRepository, remaining: number, now: string, config: HarnessConfig): DecideTierInput {
   return {
     memory: {
       type: memory.type,
@@ -224,11 +229,13 @@ function sweepTierInput(memory: MemoryRecord, provenance: ProvenanceRepository, 
     capsRemaining: { episode: remaining, day: remaining },
     knowledgeCapsRemaining: { day: remaining },
     autonomyLevel: "full",
+    allowedTypes: config.extraction.auto_activate_types,
     knowledgeKind: memory.knowledgeKind,
     isReplacementRow: false,
     scanSafe: scanMemoryContent(memory.summary, memory.details).safe,
     horizon: memory.horizon,
     now,
+    ttl: config.ttl,
   };
 }
 
@@ -314,6 +321,10 @@ function byAge(left: { createdAt: string; id: string }, right: { createdAt: stri
  *    stores the decision's TTL / revalidate with validation_count = evidence_count − 1 and closes the row's open
  *    activate_* proposals as expired(full_autonomy).
  *
+ * Every phase honours `extraction.auto_activate_types` (0.6.0-rc.4 §4.2): a disabled type fails rule 5 in phase 1, is
+ * left a candidate by phase 2's decideProposal (`replacement:left_candidate(type_disabled)`), and is skipped by
+ * phase 3; the daily caps are untouched — sweep activations still consume neither.
+ *
  * Human rows are never selected or superseded; `standard`, `shadow` and `off` leave this step out entirely.
  */
 function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: HarnessConfig, now: string, report: DreamReport): boolean {
@@ -325,7 +336,7 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
   const heldBack = new Set<string>();
   let changed = false;
   // §2.1 rule 5 as the sweep judges it, with the budget left at the time of the call; rule 4b asks it about chain replacements too.
-  const passesTier = (candidate: MemoryRecord): boolean => decideTier(sweepTierInput(candidate, provenance, remaining, now)).status === "active";
+  const passesTier = (candidate: MemoryRecord): boolean => decideTier(sweepTierInput(candidate, provenance, remaining, now, config)).status === "active";
 
   for (const [index, proposal] of proposals.listOpen({ kind: "supersede" }).sort(byAge).entries()) {
     if (remaining <= 0) break;
@@ -333,7 +344,14 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
       const check = checkSupersedeResolution(db, proposal.id, { passesTier });
       if (!check.ok) return null;
       if (check.needsTierDecision && !passesTier(check.candidate)) return null;
-      const result = applySupersedeResolution(db, { proposalId: proposal.id, now, transitionReason: FULL_SWEEP_TRANSITION_REASON, source: "sweep" });
+      const result = applySupersedeResolution(db, {
+        proposalId: proposal.id,
+        now,
+        transitionReason: FULL_SWEEP_TRANSITION_REASON,
+        source: "sweep",
+        ttl: config.ttl,
+        allowedTypes: config.extraction.auto_activate_types,
+      });
       if (result.replacementActivated) {
         const activated = repository.getById(result.replacementId) ?? check.candidate;
         writeActivationAudit(db, activated, result.proposalsClosed, { proposalId: proposal.id, superseded: result.superseded }, now);
@@ -360,7 +378,13 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
     if (target === null || target.authority !== "auto" || target.status !== "active") continue;
     const outcome = inSavepoint(db, `sp_sweep_demote_${String(index)}`, () => {
       proposals.recomputeDerived(proposal.id);
-      const demotion = evaluateAutoDemotion(db, { proposalId: proposal.id, now, transitionReason: FULL_SWEEP_TRANSITION_REASON });
+      const demotion = evaluateAutoDemotion(db, {
+        proposalId: proposal.id,
+        now,
+        transitionReason: FULL_SWEEP_TRANSITION_REASON,
+        ttl: config.ttl,
+        allowedTypes: config.extraction.auto_activate_types,
+      });
       const replacementId = proposal.candidateMemoryId;
       const activated = demotion.applied && replacementId !== null && demotion.decision?.effects.includes("replacement:active") === true;
       let closed: string[] = [];
@@ -390,7 +414,7 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
     const supersedesLive = current.supersedesMemoryId !== null && resolveTargetRow(repository, current.supersedesMemoryId) !== null;
     if (supersedesLive || proposals.listOpen({ candidateId: current.id }).length > 0) continue;
     if (humanRejectedActivation(proposals, current.id)) continue;
-    const decision = decideTier(sweepTierInput(current, provenance, remaining, now));
+    const decision = decideTier(sweepTierInput(current, provenance, remaining, now, config));
     if (decision.status !== "active") continue;
 
     const outcome = inSavepoint(db, `sp_sweep_act_${String(index)}`, () => {
@@ -419,8 +443,18 @@ function fullSweep(db: SqlJsDatabase, repository: MemoryRepository, config: Harn
 
 function ttlExpiry(db: SqlJsDatabase, repository: MemoryRepository, config: HarnessConfig, now: string, report: DreamReport): boolean {
   let changed = false;
+  const proposals = new ProposalRepository(db);
   for (const memory of repository.list({ authority: "auto", status: "active", ttlExpiredBefore: now })) {
     if (memory.knowledgeKind === "correction" || memory.knowledgeKind === "failure_resolution") {
+      // 0.6.0-rc.4 §5.1: under `full` nobody reads the revalidate proposal, and a never-fired row resting on one evidence
+      // episode has no second signal to wait for — stale it now (status_reason ttl_expired keeps the reinforce edge open).
+      // A revalidate proposal already open (from before the level flipped) runs to its own expiry instead.
+      if (config.autonomy_level === "full" && memory.fireCount === 0 && memory.evidenceCount <= 1 && proposals.findOpen("revalidate", memory.id, null) === null) {
+        transitionMemory(db, { memoryId: memory.id, to: "stale", actor: "expiry", reason: "ttl_expired (never fired, single episode)", now, statusReason: "ttl_expired" });
+        report.staledUnused.push(memory.id);
+        changed = true;
+        continue;
+      }
       const opened = openOrSupportProposal(db, {
         kind: "revalidate",
         targetMemoryId: memory.id,
@@ -890,6 +924,7 @@ export async function runDream(db: SqlJsDatabase, options: DreamOptions): Promis
     downgraded: [],
     revalidateProposals: [],
     staled: [],
+    staledUnused: [],
     rejectedCandidates: [],
     expiredProposals: [],
     staledByExpiry: [],
@@ -920,7 +955,7 @@ export async function runDream(db: SqlJsDatabase, options: DreamOptions): Promis
     }
   };
 
-  step("fire", () => fireAndOverride(db, repository, now, report));
+  step("fire", () => fireAndOverride(db, repository, config, now, report));
   step("sweep", () => fullSweep(db, repository, config, now, report));
   step("ttl", () => ttlExpiry(db, repository, config, now, report));
   step("expiry", () => candidateAndProposalExpiry(db, repository, config, now, report));

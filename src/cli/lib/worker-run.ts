@@ -94,7 +94,8 @@ export function workerExitCode(result: WorkerResult): number {
 export function renderDreamReport(report: DreamReport): string[] {
   const gc = report.gc;
   const lines = [
-    `dream: ttl extended ${String(report.ttlExtended.length)}, downgraded ${String(report.downgraded.length)}, revalidate proposals ${String(report.revalidateProposals.length)}, staled ${String(report.staled.length)}`,
+    `dream: ttl extended ${String(report.ttlExtended.length)}, downgraded ${String(report.downgraded.length)}, revalidate proposals ${String(report.revalidateProposals.length)}, staled ${String(report.staled.length)}` +
+      (report.staledUnused.length > 0 ? `, staled unused: ${String(report.staledUnused.length)}` : ""),
     `  candidates rejected ${String(report.rejectedCandidates.length)}, proposals expired ${String(report.expiredProposals.length)} (staled by expiry ${String(report.staledByExpiry.length)}), merge proposals ${String(report.mergeProposals.length)}, fix_signature ${String(report.fixSignatureProposals.length)}`,
     `  embedded ${String(report.embedded)}, idle turns closed ${String(report.idleClosed.length)}, gc ledgers ${String(gc.ledgers)} states ${String(gc.states)} raw ${String(gc.raw)} tmp ${String(gc.tmp)} audit ${String(gc.audit)}`,
     `  full sweep: activated ${String(report.sweptActivated.length)}, superseded ${String(report.sweptSuperseded.length)}, ` +

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Database as SqlJsDatabase } from "sql.js";
 
-import { DEFAULT_CONFIG, type HarnessConfig } from "../src/core/config";
+import { DEFAULT_CONFIG, DEFAULT_TTL, type HarnessConfig } from "../src/core/config";
 import type { LedgerLine, SessionState } from "../src/core/ledger-types";
 import { ledgerFile, resolvePaths, stateDirectories, stateFile, type HarnessPaths } from "../src/core/paths";
 import { META_KEYS, MetaRepository } from "../src/db/repositories/meta";
@@ -68,8 +68,11 @@ async function dream(now: string, extra: Partial<Parameters<typeof runDream>[1]>
 }
 
 describe("(k) TTL and candidate expiry", () => {
-  test("a correction row reaching its TTL gets a revalidate proposal; the proposal's expiry stales it", async () => {
+  test("a fired correction row (fire_count 1) reaching its TTL gets a revalidate proposal under full; the proposal's expiry stales it", async () => {
     const row = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), lifecycleTriggers: ["before_tool"], summary: "Correction row" }));
+    // One fire on day 1: last_fired_at + 14 d lies inside the TTL, so extendTtlOnFire changes nothing; fire_count is 1.
+    memories.recordFire(row.id, { at: isoPlus(T0, { days: 1 }) });
+    expect(memories.getById(row.id)).toMatchObject({ fireCount: 1, evidenceCount: 0 });
     const before = await dream(isoPlus(T0, { days: 29 }));
     expect(before.noop).toBe(true);
     expect(before.wrote).toBe(true);
@@ -79,6 +82,7 @@ describe("(k) TTL and candidate expiry", () => {
     expect(atTtl.noop).toBe(false);
     expect(atTtl.id).toBe(`dream:${isoPlus(T0, { days: 31 })}`);
     expect(atTtl.report.revalidateProposals).toHaveLength(1);
+    expect(atTtl.report.staledUnused).toEqual([]);
     expect(memories.getById(row.id)?.status).toBe("active");
     const proposal = new ProposalRepository(db).getById(atTtl.report.revalidateProposals[0]!)!;
     expect(proposal).toMatchObject({ kind: "revalidate", targetMemoryId: row.id, createdBy: "consolidator", status: "open" });
@@ -96,6 +100,88 @@ describe("(k) TTL and candidate expiry", () => {
     expect(stale.statusReason).toBe("ttl_expired");
     expect(new TransitionRepository(db).listForMemory(row.id)).toEqual([expect.objectContaining({ toStatus: "stale", actor: "expiry", proposalId: proposal.id })]);
     expect(new MetaRepository(db).get(META_KEYS.lastDreamAt)).toBe(isoPlus(T0, { days: 62 }));
+  });
+
+  test("0.6.0-rc.4 §5.1: under full a never-fired single-episode correction row goes stale(ttl_expired) at its TTL — no proposal, actor expiry, reported as staledUnused", async () => {
+    const row = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), lifecycleTriggers: ["before_tool"], summary: "Never-fired correction row" }));
+    expect(memories.getById(row.id)).toMatchObject({ fireCount: 0, evidenceCount: 0 });
+    const before = await dream(isoPlus(T0, { days: 29 }));
+    expect(before.noop).toBe(true);
+    expect(memories.getById(row.id)?.status).toBe("active");
+
+    const atTtl = await dream(isoPlus(T0, { days: 31 }));
+    expect(atTtl.noop).toBe(false);
+    expect(atTtl.report.staledUnused).toEqual([row.id]);
+    expect(atTtl.report.staled).toEqual([]);
+    expect(atTtl.report.revalidateProposals).toEqual([]);
+    expect(memories.getById(row.id)).toMatchObject({ status: "stale", statusReason: "ttl_expired", authority: "auto", contested: 0, openProposalId: null });
+    expect(new ProposalRepository(db).countOpen()).toBe(0);
+    expect(new TransitionRepository(db).listForMemory(row.id)).toEqual([
+      expect.objectContaining({ fromStatus: "active", toStatus: "stale", actor: "expiry", reason: "ttl_expired (never fired, single episode)", proposalId: null, createdAt: isoPlus(T0, { days: 31 }) }),
+    ]);
+
+    // status_reason ttl_expired keeps the reinforce edge open (transitions.ts:64): a later reinforce can revive the row.
+    transitionMemory(db, { memoryId: row.id, to: "active", actor: "auto_rule", reason: "reinforce", now: isoPlus(T0, { days: 32 }) });
+    expect(memories.getById(row.id)?.status).toBe("active");
+  });
+
+  test("0.6.0-rc.4 §5.1: the gate's boundaries — evidence_count 1 and a before_model-only row take the direct path, evidence_count 2 keeps the revalidate grace, failure_resolution counts like correction", async () => {
+    const single = memories.create(autoMemory({ status: "active", knowledgeKind: "failure_resolution", ttlExpiresAt: isoPlus(T0, { days: 30 }), summary: "Single-episode failure resolution" }));
+    memories.updateDerived(single.id, { evidenceScore: 2, evidenceCount: 1, distinctSessionCount: 1 });
+    const injectedOnly = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), lifecycleTriggers: ["before_model"], summary: "Correction delivered by before_model only" }));
+    memories.updateDerived(injectedOnly.id, { evidenceScore: 1, evidenceCount: 1, distinctSessionCount: 1 });
+    const reinforced = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), summary: "Correction reinforced by a second episode" }));
+    memories.updateDerived(reinforced.id, { evidenceScore: 2, evidenceCount: 2, distinctSessionCount: 2 });
+
+    const atTtl = await dream(isoPlus(T0, { days: 31 }));
+    expect([...atTtl.report.staledUnused].sort()).toEqual([single.id, injectedOnly.id].sort());
+    expect(atTtl.report.staled).toEqual([]);
+    expect(atTtl.report.revalidateProposals).toHaveLength(1);
+    expect(new ProposalRepository(db).getById(atTtl.report.revalidateProposals[0]!)).toMatchObject({ kind: "revalidate", targetMemoryId: reinforced.id, status: "open" });
+    expect(memories.getById(single.id)).toMatchObject({ status: "stale", statusReason: "ttl_expired" });
+    expect(memories.getById(injectedOnly.id)).toMatchObject({ status: "stale", statusReason: "ttl_expired" });
+    expect(memories.getById(reinforced.id)).toMatchObject({ status: "active", contested: 1 });
+  });
+
+  test("0.6.0-rc.4 §5.1: a revalidate proposal already open when the level flips to full runs to its own expiry and stales the row then (the gate yields to it)", async () => {
+    const row = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), lifecycleTriggers: ["before_tool"], summary: "Never-fired correction row whose TTL passed under standard" }));
+    expect(memories.getById(row.id)).toMatchObject({ fireCount: 0, evidenceCount: 0 });
+
+    // Under standard the TTL opens the review-visible proposal (expires 30 d later: retention.proposal_days).
+    const underStandard = await dream(isoPlus(T0, { days: 31 }), { config: { ...DEFAULT_CONFIG, autonomy_level: "standard" } });
+    expect(underStandard.report.revalidateProposals).toHaveLength(1);
+    expect(underStandard.report.staledUnused).toEqual([]);
+    const proposalId = underStandard.report.revalidateProposals[0]!;
+    expect(new ProposalRepository(db).getById(proposalId)).toMatchObject({ kind: "revalidate", targetMemoryId: row.id, status: "open", expiresAt: isoPlus(T0, { days: 61 }) });
+
+    // The level flips to full (the default): the open proposal exempts the row — no direct stale, nothing re-proposed.
+    const underFull = await dream(isoPlus(T0, { days: 32 }));
+    expect(underFull.report.staledUnused).toEqual([]);
+    expect(underFull.report.staled).toEqual([]);
+    expect(underFull.report.revalidateProposals).toEqual([]);
+    expect(memories.getById(row.id)).toMatchObject({ status: "active", contested: 1, openProposalId: proposalId });
+    expect(new ProposalRepository(db).getById(proposalId)?.status).toBe("open");
+
+    // The proposal's own expiry stales the row (expireProposals), exactly as under standard.
+    const afterProposalExpiry = await dream(isoPlus(T0, { days: 62 }));
+    expect(afterProposalExpiry.report.staledUnused).toEqual([]);
+    expect(afterProposalExpiry.report.expiredProposals).toEqual([proposalId]);
+    expect(afterProposalExpiry.report.staledByExpiry).toEqual([row.id]);
+    expect(memories.getById(row.id)).toMatchObject({ status: "stale", statusReason: "ttl_expired", contested: 0, openProposalId: null });
+    expect(new TransitionRepository(db).listForMemory(row.id)).toEqual([
+      expect.objectContaining({ fromStatus: "active", toStatus: "stale", actor: "expiry", reason: "revalidate proposal expired", proposalId }),
+    ]);
+  });
+
+  test.each(["standard", "shadow", "off"] as const)("0.6.0-rc.4 §5.1: under %s the never-fired single-episode row still gets the revalidate proposal", async (level) => {
+    const config: HarnessConfig = { ...DEFAULT_CONFIG, autonomy_level: level };
+    const row = memories.create(autoMemory({ status: "active", knowledgeKind: "correction", ttlExpiresAt: isoPlus(T0, { days: 30 }), summary: `Never-fired correction row under ${level}` }));
+    const atTtl = await dream(isoPlus(T0, { days: 31 }), { config });
+    expect(atTtl.report.revalidateProposals).toHaveLength(1);
+    expect(atTtl.report.staledUnused).toEqual([]);
+    expect(atTtl.report.staled).toEqual([]);
+    expect(memories.getById(row.id)).toMatchObject({ status: "active", contested: 1 });
+    expect(new ProposalRepository(db).getById(atTtl.report.revalidateProposals[0]!)).toMatchObject({ kind: "revalidate", targetMemoryId: row.id, status: "open", expiresAt: isoPlus(T0, { days: 61 }) });
   });
 
   test("a convention row goes stale(ttl_expired) directly at 7 d", async () => {
@@ -170,7 +256,7 @@ describe("proposals opened by the consolidator", () => {
     const row = memories.create(humanMemory({ type: "pitfall", lifecycleTriggers: ["before_tool", "before_model"], triggerSignature: { tool: "bash", target: "command", pattern_kind: "regex", pattern: "(a+)+$" } }));
     const first = await dream(isoPlus(T0, { hours: 1 }));
     const proposalId = first.report.fixSignatureProposals[0]!;
-    decideProposal(db, { proposalId, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 2 }) });
+    decideProposal(db, { proposalId, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 2 }), ttl: DEFAULT_TTL });
     expect(memories.getById(row.id)).toMatchObject({ status: "active", triggerSignature: expect.objectContaining({ pattern: "(a+)+$" }) });
 
     const nextDay = await dream(isoPlus(T0, { days: 1 }));
@@ -315,8 +401,8 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
     const activatePolicy = openOrSupportProposal(db, { kind: "activate_policy", targetMemoryId: policy.id, rationale: "activate_policy: policy row", confidence: 0.85, createdBy: "extractor", now: T0, expiresInDays: 30 });
     const activateGlobal = openOrSupportProposal(db, { kind: "activate_global", targetMemoryId: global.id, rationale: "activate_global: repo-wide row", confidence: 0.85, createdBy: "extractor", now: T0, expiresInDays: 30 });
     const expiredProposal = openOrSupportProposal(db, { kind: "activate_policy", targetMemoryId: expired.id, rationale: "activate_policy: expired, not rejected", confidence: 0.85, createdBy: "extractor", now: T0, expiresInDays: 30 });
-    decideProposal(db, { proposalId: activatePolicy.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
-    decideProposal(db, { proposalId: activateGlobal.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
+    decideProposal(db, { proposalId: activatePolicy.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
+    decideProposal(db, { proposalId: activateGlobal.proposalId!, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
     const proposals = new ProposalRepository(db);
     // An expired (not rejected) activate_* proposal is no human decision: the sweep closes it and activates the row.
     expect(proposals.expire(isoPlus(T0, { days: 31 }))).toEqual([expiredProposal.proposalId]);
@@ -444,6 +530,90 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
     selectAll(db, "SELECT details_json FROM audit_log WHERE event_type = 'full_supersede' ORDER BY rowid").map(
       (row) => JSON.parse(String(row.details_json)) as Record<string, unknown>
     );
+
+  describe("0.6.0-rc.4 §4.2: extraction.auto_activate_types bounds every sweep phase", () => {
+    const RULES_ONLY: HarnessConfig = { ...FULL, extraction: { ...FULL.extraction, auto_activate_types: ["pitfall", "policy", "workflow"] } };
+    /** A decision candidate that passes decideTier under the default list (session_start / before_model triggers, confidence 0.8). */
+    const knowledgeRow = (summary: string, extra: Partial<CreateMemoryInput> = {}): Partial<CreateMemoryInput> => ({
+      type: "decision",
+      knowledgeKind: "decision",
+      summary,
+      scopeGlob: "**/*",
+      lifecycleTriggers: ["session_start", "before_model"],
+      relevantTools: null,
+      triggerSignature: null,
+      confidence: 0.8,
+      ...extra,
+    });
+
+    test("phase 3 skips a disabled-type candidate (no transition, no audit row, no unit spent); the default list activates it as rc.3 did", async () => {
+      const now = isoPlus(T0, { days: 1 });
+      const decision = memories.create(autoMemory(knowledgeRow(nextSummary(), bornAt(0))));
+      const pitfall = sweepCandidate(bornAt(1));
+
+      const result = await dream(now, { config: { ...RULES_ONLY, dream: { ...RULES_ONLY.dream, full_sweep_per_run: 1 } } });
+      // Oldest first: the decision is judged first, costs nothing, and the single unit still reaches the pitfall.
+      expect(result.report.sweptActivated).toEqual([pitfall.id]);
+      expect(result.report.sweptErrors).toEqual([]);
+      expect(memories.getById(decision.id)).toMatchObject({ status: "candidate", authority: "auto", ttlExpiresAt: null });
+      expect(new TransitionRepository(db).listForMemory(decision.id)).toEqual([]);
+      expect(selectAll(db, "SELECT event_type FROM audit_log WHERE event_type = 'full_sweep_activation'")).toHaveLength(1);
+
+      const byDefault = await dream(isoPlus(now, { hours: 6 }), { config: FULL });
+      expect(byDefault.report.sweptActivated).toEqual([decision.id]);
+      expect(memories.getById(decision.id)).toMatchObject({ status: "active", ttlExpiresAt: isoPlus(now, { days: 30, hours: 6 }) });
+    });
+
+    test("phase 1 leaves a contest whose replacement is a disabled type open (passesTier follows the list); under the default list the same contest resolves", async () => {
+      const now = isoPlus(T0, { days: 1 });
+      const target = memories.create(autoMemory(knowledgeRow(nextSummary(), bornAt(0))));
+      const { candidate: replacement, proposalId } = contest(target.id, knowledgeRow(nextSummary(), bornAt(1)));
+
+      const result = await dream(now, { config: RULES_ONLY });
+      expect(result.report).toMatchObject({ sweptActivated: [], sweptSuperseded: [], sweptProposalsClosed: [], sweptErrors: [], errors: [] });
+      expect(new ProposalRepository(db).getById(proposalId)).toMatchObject({ status: "open" });
+      expect(memories.getById(target.id)).toMatchObject({ status: "candidate", contested: 1, openProposalId: proposalId });
+      expect(memories.getById(replacement.id)).toMatchObject({ status: "candidate", ttlExpiresAt: null });
+      expect(new TransitionRepository(db).listForMemory(target.id)).toEqual([]);
+      expect(supersedeAudits()).toEqual([]);
+
+      const resolved = await dream(isoPlus(now, { hours: 6 }), { config: FULL });
+      expect(resolved.report.sweptSuperseded).toEqual([target.id]);
+      expect(resolved.report.sweptActivated).toEqual([replacement.id]);
+      expect(memories.getById(target.id)).toMatchObject({ status: "superseded", supersededByMemoryId: replacement.id });
+      expect(memories.getById(replacement.id)?.status).toBe("active");
+    });
+
+    test("phase 2's two-session rule supersedes the active target but leaves a disabled-type replacement a candidate, with no activation bookkeeping", async () => {
+      const now = isoPlus(T0, { days: 1 });
+      // One resumed session, two claims five hours apart: two 4-hour blocks, so support_sessions = 2 (§2.3).
+      insertEpisode(db, { id: "ep-type-a", session_id: "s-resumed", started_at: T0 }, T0);
+      insertEpisode(db, { id: "ep-type-b", session_id: "s-resumed", started_at: isoPlus(T0, { hours: 5 }) }, T0);
+      const target = memories.create(autoMemory({ status: "active", knowledgeKind: "convention", summary: nextSummary(), scopeGlob: "src/**" }));
+      const { candidate: replacement, proposalId } = contest(target.id, knowledgeRow(nextSummary(), bornAt(1)), { support: { episodeId: "ep-type-a", sessionId: "s-resumed" } });
+      openOrSupportProposal(db, {
+        kind: "supersede",
+        targetMemoryId: target.id,
+        candidateMemoryId: replacement.id,
+        rationale: "supersede: newer claim",
+        confidence: 0.8,
+        createdBy: "extractor",
+        now: isoPlus(T0, { hours: 5 }),
+        support: { episodeId: "ep-type-b", sessionId: "s-resumed", confidence: 0.8 },
+      });
+
+      const result = await dream(now, { config: RULES_ONLY });
+      expect(result.report.sweptSuperseded).toEqual([target.id]);
+      expect(result.report.sweptActivated).toEqual([]);
+      expect(result.report.sweptErrors).toEqual([]);
+      expect(memories.getById(target.id)).toMatchObject({ status: "superseded", supersededByMemoryId: replacement.id });
+      expect(memories.getById(replacement.id)).toMatchObject({ status: "candidate", authority: "auto", ttlExpiresAt: null });
+      expect(new TransitionRepository(db).listForMemory(replacement.id)).toEqual([]);
+      expect(new ProposalRepository(db).getById(proposalId)).toMatchObject({ status: "accepted", decidedBy: "auto_rule", supportSessions: 2, decisionNote: "auto demotion: 2 sessions" });
+      // No replacement activation → no full_sweep_activation audit row.
+      expect(selectAll(db, "SELECT event_type FROM audit_log WHERE event_type = 'full_sweep_activation'")).toEqual([]);
+    });
+  });
 
   test("0.6.0-rc.3 §2.2: a contest against a never-shown candidate resolves on one support; a supersedes_memory_id-only pair stays parked", async () => {
     const now = isoPlus(T0, { days: 1 });
@@ -677,16 +847,16 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
     expect(memories.getById(replacement.id)?.status).toBe("active");
 
     const capped: HarnessConfig = { ...FULL, extraction: { ...FULL.extraction, max_auto_activations_per_day: 1 } };
-    const failureLines = (turnKey: string, seq: number): LedgerLine[] => [
+    const failureLines = (turnKey: string, seq: number, command = "npm run build"): LedgerLine[] => [
       promptLine("run the build", { seq, turn_key: turnKey }),
-      toolFailLine("npm run build", 'Exit code 1\nnpm ERR! Missing script: "build"', {
+      toolFailLine(command, `Exit code 1\nnpm ERR! Missing script: "${command.split(/\s+/).pop() ?? "build"}"`, {
         seq: seq + 1,
         turn_key: turnKey,
         program_token: "pm run build",
         exit_code: 1,
         failure_class: "exit_1",
       }),
-      assistantLine("npm run build failed; the scripts are defined for pnpm.", { seq: seq + 2, turn_key: turnKey }),
+      assistantLine(`${command} failed; the scripts are defined for pnpm.`, { seq: seq + 2, turn_key: turnKey }),
     ];
     const pitfall = (pattern: string, summary: string) =>
       factFixture({
@@ -709,7 +879,7 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
     expect(first.op.report.activated).toHaveLength(1);
     expect(first.op.report.outcomes[0]).toMatchObject({ outcome: "activated", detail: "tier=active" });
     // The cap itself is real: the next extraction of the day meets it.
-    const second = failureLines("p2", 10);
+    const second = failureLines("p2", 10, "npm run lint");
     const next = applyRun(db, {
       descriptor: descriptorFromLines(second, { sessionId: "s-cap-2", turnKey: "p2" }),
       lines: second,
@@ -1069,14 +1239,14 @@ describe("full sweep (0.6.0-rc.2 §1 backlog drain, 0.6.0-rc.3 §2 replacement r
     // hm review, day 1: the user rejected a stale claim on this row.
     const defended = activeRow();
     const staleClaim = proposals.create({ kind: "stale", targetMemoryId: defended.id, rationale: "stale: no longer true", confidence: 0.8, createdBy: "extractor", now: T0 });
-    decideProposal(db, { proposalId: staleClaim.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
+    decideProposal(db, { proposalId: staleClaim.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
     const defendedReplacement = sweepCandidate({ supersedesMemoryId: defended.id, ...bornAt(1) });
     const defendedContest = contested(defended.id, defendedReplacement.id);
     // The user rejected this replacement's activate_global.
     const replaced = activeRow();
     const declined = sweepCandidate({ supersedesMemoryId: replaced.id, ...bornAt(2) });
     const activateGlobal = proposals.create({ kind: "activate_global", targetMemoryId: declined.id, rationale: "activate_global: repo-wide row", confidence: 0.85, createdBy: "extractor", now: T0 });
-    decideProposal(db, { proposalId: activateGlobal.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }) });
+    decideProposal(db, { proposalId: activateGlobal.id, decidedBy: "human", accept: false, now: isoPlus(T0, { hours: 1 }), ttl: DEFAULT_TTL });
     const declinedContest = contested(replaced.id, declined.id);
     // Control: the same two blocks against a row nobody defended resolve.
     const plainTarget = activeRow();

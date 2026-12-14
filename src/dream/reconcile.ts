@@ -391,7 +391,18 @@ export interface NormalizedFact {
   knowledgeKind: KnowledgeKind;
   failureClasses: string[];
   relabels: string[];
+  /** 0.6.0-rc.4 §2: the fact is a permission grant (relabel `permission_grant`); enforcement is advise and a remembered one gets no hard subtype. */
+  grant: boolean;
 }
+
+/**
+ * 0.6.0-rc.4 §2: a prohibition stated inside a grant turn ("… 대신 prod에는 쓰지 마") keeps its type and kind. `stop` counts
+ * as the verb form only (`stop using …`): the noun in "the Stop hook" is this project's own vocabulary. `not` counts
+ * only in `not allowed | permitted | ok | okay | fine`, so a grant that says "not needed" / "not the CI token" is not read
+ * as a prohibition.
+ */
+const PROHIBITION_CUE =
+  /\b(?:never|do not|don'?t|must not|cannot|can'?t|should not|shouldn'?t|won'?t|avoid|stop\s+(?:using|running|calling|doing|pushing)|nobody|no one|not\s+(?:allowed|permitted|ok(?:ay)?|fine))\b|지\s?마(?:세요|라|요)?(?![가-힣])|금지|말\s?것|않도록|안\s?된다/i;
 
 export function normalizeFact(
   fact: ValidatedFact,
@@ -419,6 +430,17 @@ export function normalizeFact(
   ) {
     knowledgeKind = "convention";
     relabels.push("kind_without_signal");
+  }
+
+  // Permission grants (0.6.0-rc.4 §2), decided before the row exists: a pitfall / policy fact of a grant turn whose own
+  // text states no prohibition is the allowance itself — policy, kind convention, relabel `permission_grant`. After the
+  // kind rule and before the type boundary, so a grant written as a correction policy with a signature stays a policy.
+  let grant = false;
+  if (flags.grant === 1 && (type === "pitfall" || type === "policy") && !PROHIBITION_CUE.test(`${fact.summary}\n${fact.details}`)) {
+    grant = true;
+    type = "policy";
+    knowledgeKind = "convention";
+    relabels.push("permission_grant");
   }
 
   // Type boundary: a correction / failure-resolution with a signature is a pitfall, not a policy.
@@ -470,6 +492,7 @@ export function normalizeFact(
     knowledgeKind,
     failureClasses: [...failureClasses].sort(),
     relabels,
+    grant,
   };
 }
 
@@ -840,8 +863,9 @@ function createInputFor(state: RunState, normalized: NormalizedFact, supersedes:
   // reinforce never rewrites them, the first extraction's verdict stands.
   const signaturePrecision = hasSignature ? fact.signature_precision : null;
   const sideEffect = hasSignature ? fact.side_effect : null;
+  const grant = normalized.grant;
   const enforcement = remember
-    ? rememberEnforcement(normalized.type, hasSignature, state.ctx.config)
+    ? rememberEnforcement(normalized.type, hasSignature, state.ctx.config, { grant })
     : enforcementDefault({
         type: normalized.type,
         authority,
@@ -858,6 +882,7 @@ function createInputFor(state: RunState, normalized: NormalizedFact, supersedes:
         sideEffect,
         horizon: fact.horizon,
         evidenceScore: state.descriptor.evidence_weight,
+        grant,
       });
   return {
     type: normalized.type,
@@ -873,8 +898,9 @@ function createInputFor(state: RunState, normalized: NormalizedFact, supersedes:
     supersedesMemoryId: supersedes?.id ?? null,
     relevantTools: normalized.relevantTools,
     promotionSource: state.isImport || remember ? "manual" : "auto",
-    // A remembered policy with a signature is a hard policy (its enforcement is before_tool.hard_policy, §7.3).
-    ...(remember && normalized.type === "policy" && hasSignature ? { policySubtype: "hard" as const } : {}),
+    // A remembered policy with a signature is a hard policy (its enforcement is before_tool.hard_policy, §7.3); a remembered
+    // grant keeps a null subtype (0.6.0-rc.4 §2).
+    ...(remember && !grant && normalized.type === "policy" && hasSignature ? { policySubtype: "hard" as const } : {}),
     ...(remember ? { statusReason: REMEMBER_STATUS_REASON } : {}),
     authority,
     sourceKind: state.isImport ? "import" : "extraction",
@@ -959,7 +985,7 @@ function createRow(state: RunState, normalized: NormalizedFact, supersedes: Memo
 function adoptRememberTwin(state: RunState, normalized: NormalizedFact, twin: MemoryRecord): ReinforcedStep {
   const reason = rememberTransitionReason(state.descriptor.id);
   const hasSignature = twin.triggerSignature !== null && twin.signatureKey.length > 0;
-  const wanted = rememberEnforcement(twin.type, hasSignature, state.ctx.config);
+  const wanted = rememberEnforcement(twin.type, hasSignature, state.ctx.config, { grant: normalized.grant });
   if (twin.authority === "auto") {
     if (twin.status === "active") {
       adoptActiveMemory(state.db, { memoryId: twin.id, reason, now: state.ctx.now, runId: state.runId, statusReason: REMEMBER_STATUS_REASON });
@@ -1061,7 +1087,7 @@ function reinforceRow(state: RunState, normalized: NormalizedFact, target: Memor
 
   if (target.authority === "auto") {
     if (target.status === "active" || target.status === "stale") {
-      revalidateMemory(state.db, target.id, { now: state.ctx.now, closedAt });
+      revalidateMemory(state.db, target.id, { now: state.ctx.now, closedAt, ttl: state.ctx.config.ttl });
       if (target.status === "stale" && target.statusReason === "ttl_expired") {
         transitionMemory(state.db, { memoryId: target.id, to: "active", actor: "auto_rule", reason: "reinforce", now: state.ctx.now, runId: state.runId });
       }
@@ -1121,7 +1147,13 @@ function supportProposal(state: RunState, normalized: NormalizedFact, target: Me
   });
   if (opened.proposalId === null) return null;
   state.proposalIds.push(opened.proposalId);
-  const demotion = evaluateAutoDemotion(state.db, { proposalId: opened.proposalId, now: state.ctx.now, runId: state.runId });
+  const demotion = evaluateAutoDemotion(state.db, {
+    proposalId: opened.proposalId,
+    now: state.ctx.now,
+    runId: state.runId,
+    ttl: state.ctx.config.ttl,
+    allowedTypes: state.ctx.config.extraction.auto_activate_types,
+  });
   const detail = demotion.applied ? `auto_demotion:${demotion.decision?.effects.join("|") ?? ""}` : `support=${String(opened.supportCount)}/${String(opened.supportSessions)} (${demotion.reason})`;
   return { proposalId: opened.proposalId, detail };
 }
@@ -1312,16 +1344,19 @@ function tierInputFor(state: RunState, memory: MemoryRecord, isReplacementRow: b
       day: config.extraction.max_auto_activations_per_day - state.activatedToday,
     },
     // 0.6.0-rc.2 (`full`): decision / architecture_constraint rows have their own daily budget (design §1) and the
-    // row's horizon sets the TTL (task → 7 days). Both are ignored by the `standard` / `shadow` / `off` chain.
+    // row's horizon sets the TTL (task → `ttl.task_days`). Both are ignored by the `standard` / `shadow` / `off` chain.
     knowledgeCapsRemaining: { day: config.extraction.max_auto_knowledge_activations_per_day - state.knowledgeActivatedToday },
     horizon: memory.horizon,
     autonomyLevel: config.autonomy_level,
+    // 0.6.0-rc.4 (§4.2): a type outside the allow-list is candidate(type_disabled) under every level.
+    allowedTypes: config.extraction.auto_activate_types,
     knowledgeKind: memory.knowledgeKind,
     isReplacementRow,
     // The validator (V6) already rejected unsafe facts of this run; the stored text of a row that predates
     // v0.6 (or was imported) is scanned here so a legacy candidate cannot auto-activate with unsafe text.
     scanSafe: scanMemoryContent(memory.summary, memory.details).safe,
     now: state.ctx.now,
+    ttl: config.ttl,
   };
 }
 
@@ -1379,6 +1414,8 @@ function resolveContest(state: RunState, proposalId: string): ContestResolution 
     runId: state.runId,
     source: "extraction",
     sessionId: state.descriptor.session_id,
+    ttl: state.ctx.config.ttl,
+    allowedTypes: state.ctx.config.extraction.auto_activate_types,
   });
   return { proposalId, replacement: check.candidate, result };
 }
