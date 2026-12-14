@@ -492,6 +492,15 @@ Tests:
   built: `npm test` pins the number of file-system calls (constant with a fresh cache, a fixed number per
   worktree with a stale one), and the wall-clock median runs alone in `npm run test:latency`, because inside the
   parallel suite it measured 3 to 4 times its value alone (about 32 ms in-process on the build machine).
+  Per-call cost of a worktree session, as measured by the final review (the built `dist/hook.js pre-tool`
+  spawned, 40 interleaved runs, 25 linked worktrees, fresh cache, Windows): main checkout p50 77.4 / p95 80.5 ms,
+  linked worktree p50 80.1 / p95 84.7 ms. Two tests now cover that path: `test/worktree-cost.test.ts` (in
+  `npm test`) pins the file-system calls of `resolveWorkspace` then `buildPathContext` from inside a linked
+  worktree with a fresh cache, the same for 25 and 50 worktrees, and none under another worktree's entry (the
+  common directory's real path is now looked up once per call, so a fresh cache costs 3 calls, not 5);
+  `test/worktree-latency.test.ts` (in `npm run test:latency`) spawns the hook in the main checkout and in a
+  linked worktree, interleaved, 21 runs each, and bounds the difference of the medians
+  (`HM_WORKTREE_SPAWN_DELTA_BUDGET_MS`, default 15 ms, 60 on the informational CI step).
 
 Probes with a live session. They cannot be run on the build machine (no worktree sessions, Windows); they are a
 release checklist for the author and do not block the build:

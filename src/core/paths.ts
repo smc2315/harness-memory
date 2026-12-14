@@ -214,7 +214,12 @@ export function sessionKey(host: string, sessionId: string): string {
 
 /** Stable per-repository hash of the root's path identity (`pathKey`: the real path, so a symlink hashes like its target). */
 export function repoHash(root: string): string {
-  return createHash("sha1").update(pathKey(root), "utf8").digest("hex").slice(0, 16);
+  return keyHash(pathKey(root));
+}
+
+/** `repoHash` of a path whose `pathKey` the caller already has. */
+function keyHash(key: string): string {
+  return createHash("sha1").update(key, "utf8").digest("hex").slice(0, 16);
 }
 
 export function userHarnessDir(): string {
@@ -242,9 +247,12 @@ export function stateFile(paths: HarnessPaths, host: string, key: string): strin
   return join(paths.stateDir, `${host}-${key}.json`);
 }
 
-/** The worktree list cache of the repository whose common git directory is `commonDir` (§2.2). */
-export function worktreeCacheFile(stateDir: string, commonDir: string): string {
-  return join(stateDir, `worktrees-${repoHash(commonDir)}.json`);
+/**
+ * The worktree list cache of the repository whose common git directory is `commonDir` (§2.2). `commonKey`,
+ * when given, must be `pathKey(commonDir)`: a caller that already resolved it saves the second real-path lookup.
+ */
+export function worktreeCacheFile(stateDir: string, commonDir: string, commonKey: string = pathKey(commonDir)): string {
+  return join(stateDir, `worktrees-${keyHash(commonKey)}.json`);
 }
 
 export function notifyFile(paths: HarnessPaths, host: string, key: string): string {

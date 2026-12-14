@@ -233,7 +233,11 @@ function isWorktreeRoot(value: unknown): value is WorktreeRoot {
   return typeof root === "string" && root.length > 0 && typeof real === "string" && real.length > 0;
 }
 
-function readWorktreeCache(file: string, commonDir: string, mtimeMs: number, nowMs: number): WorktreeRoot[] | null {
+/**
+ * `commonKey` is `pathKey(commonDir)`. The cache names this common directory when `common_dir` is the same
+ * string (the usual case: the writer spelled it the same way, no real-path lookup) or has the same path key.
+ */
+function readWorktreeCache(file: string, commonDir: string, commonKey: string, mtimeMs: number, nowMs: number): WorktreeRoot[] | null {
   const text = readText(file);
   if (text === null) return null;
   let parsed: unknown;
@@ -244,7 +248,8 @@ function readWorktreeCache(file: string, commonDir: string, mtimeMs: number, now
   }
   if (typeof parsed !== "object" || parsed === null) return null;
   const cache = parsed as Partial<Record<keyof WorktreeCache, unknown>>;
-  if (cache.v !== 1 || typeof cache.common_dir !== "string" || pathKey(cache.common_dir) !== pathKey(commonDir)) return null;
+  if (cache.v !== 1 || typeof cache.common_dir !== "string") return null;
+  if (cache.common_dir !== commonDir && pathKey(cache.common_dir) !== commonKey) return null;
   if (cache.mtime_ms !== mtimeMs || typeof cache.built_at_ms !== "number") return null;
   const age = nowMs - cache.built_at_ms;
   if (!(age >= 0 && age < WORKTREE_CACHE_MS)) return null;
@@ -276,8 +281,10 @@ function writeWorktreeCache(file: string, cache: WorktreeCache): void {
 export function loadWorktrees(stateDir: string, commonDir: string, nowMs: number): WorktreeRoot[] {
   const stat = statOf(join(commonDir, "worktrees"));
   if (stat === undefined || !stat.isDirectory()) return [];
-  const file = worktreeCacheFile(stateDir, commonDir);
-  const cached = readWorktreeCache(file, commonDir, stat.mtimeMs, nowMs);
+  // The common directory's real path is looked up once and serves both the cache file name and its check.
+  const commonKey = pathKey(commonDir);
+  const file = worktreeCacheFile(stateDir, commonDir, commonKey);
+  const cached = readWorktreeCache(file, commonDir, commonKey, stat.mtimeMs, nowMs);
   if (cached !== null) return cached;
   const worktrees = listLinkedWorktrees(commonDir);
   writeWorktreeCache(file, { v: 1, common_dir: commonDir, mtime_ms: stat.mtimeMs, built_at_ms: nowMs, worktrees });
