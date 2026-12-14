@@ -13,7 +13,7 @@ import { isHookEvent, normalizeClaudeCode, parseClaudeCodeStdin, renderClaudeCod
 import { loadConfig } from "./core/config";
 import type { HookRunSummary, HookStdout } from "./core/hook-types";
 import { isUserLevelDir, resolvePaths, type HarnessPaths } from "./core/paths";
-import { resolveWorkspace, type Workspace } from "./core/workspace";
+import { resolveWorkspace, workspaceLabel, type Workspace } from "./core/workspace";
 import type { HookEvent } from "./core/vocabulary";
 
 export interface HookMainIo {
@@ -60,6 +60,7 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
   if (io.env.HARNESS_MEMORY_DISABLE === "1") return { stdout: null, result: null };
 
   let paths: HarnessPaths | null = null;
+  let ws: string | null = null;
   let logConfig = { debug: io.env.HARNESS_MEMORY_DEBUG === "1", max_bytes: 5 * 1024 * 1024, rotations: 3 };
   /** The workspace whose store serves `cwd`; the user-level directory is never a project store (spec §3.2). */
   const locate = (cwd: string): Workspace | null => {
@@ -71,7 +72,7 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
     try {
       io.appendLog(
         paths,
-        { event, status, duration_ms: Date.now() - started, gen: null, activated: 0, suppressed: 0, decision: "none", delivery: "none" },
+        { event, status, duration_ms: Date.now() - started, gen: null, activated: 0, suppressed: 0, decision: "none", delivery: "none", ws },
         detail,
         { ...logConfig, now: io.clock() }
       );
@@ -84,8 +85,11 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
     const raw = await io.readStdin();
     const stdin = parseClaudeCodeStdin(raw);
     if (stdin === null) {
-      const ws = locate(io.cwd());
-      if (ws !== null) paths = resolvePaths(ws.store!);
+      const located = locate(io.cwd());
+      if (located !== null) {
+        paths = resolvePaths(located.store!);
+        ws = workspaceLabel(located);
+      }
       logFailure(argvEvent ?? "pre-tool", "bad_stdin", { bytes: raw.length });
       return { stdout: emit({}), result: null };
     }
@@ -93,19 +97,20 @@ export async function main(argv: readonly string[], overrides: Partial<HookMainI
     const input = normalizeClaudeCode(stdin, argvEvent);
     if (input === null) return { stdout: emit({}), result: null };
 
-    const ws = locate(input.cwd) ?? locate(io.cwd());
-    if (ws === null) return { stdout: emit({}), result: null };
-    paths = resolvePaths(ws.store!);
+    const located = locate(input.cwd) ?? locate(io.cwd());
+    if (located === null) return { stdout: emit({}), result: null };
+    paths = resolvePaths(located.store!);
+    ws = workspaceLabel(located);
     const config = loadConfig(paths.config);
     logConfig = { debug: logConfig.debug || config.log.debug, max_bytes: config.log.max_bytes, rotations: config.log.rotations };
 
-    const runtime = createRuntime(paths, config, { clock: io.clock, spawnWorker: io.spawnWorker, dense: io.dense, workspace: ws });
+    const runtime = createRuntime(paths, config, { clock: io.clock, spawnWorker: io.spawnWorker, dense: io.dense, workspace: located });
     const result = await runHook(input.event, input, runtime);
     const output = renderClaudeCode(result);
     const printed = SILENT_EVENTS.has(input.event) ? null : (output ?? {});
     io.writeStdout(printed);
     try {
-      io.appendLog(paths, summarizeHookResult(result, Date.now() - started), result.detail, { ...logConfig, now: io.clock() });
+      io.appendLog(paths, { ...summarizeHookResult(result, Date.now() - started), ws }, result.detail, { ...logConfig, now: io.clock() });
     } catch {
       // never let logging fail the hook
     }

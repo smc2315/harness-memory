@@ -153,3 +153,16 @@ export function repositoryOf(workspace: Workspace): { main: string; commonDir: s
     current = parent;
   }
 }
+
+export const WORKSPACE_LABEL_MAX = 40;
+
+/**
+ * The short label a log or ledger line carries for the checkout it came from (§6, D4/D5): the worktree root's
+ * base name with whitespace and `=` replaced by `_`, cut to 40 characters; `_` when nothing usable is left.
+ * Null when the session is not inside a linked worktree.
+ */
+export function workspaceLabel(workspace: Workspace | null): string | null {
+  if (workspace === null || workspace.worktree === null) return null;
+  const label = Array.from(basename(workspace.worktree).replace(/[\s=]/gu, "_")).slice(0, WORKSPACE_LABEL_MAX).join("");
+  return label === "" || label === "-" ? "_" : label;
+}

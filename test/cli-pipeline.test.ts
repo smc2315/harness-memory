@@ -335,6 +335,17 @@ describe("hm trace", () => {
   });
 });
 
+describe("hm trace: worktree label", () => {
+  test("a prompt line with ws shows it in text and in --json", async () => {
+    const file = ledgerFile(project.paths, "claude-code", SESSION_KEY);
+    appendLedgerLine(file, promptLine("run the tests", { turn_key: "t1", seq: 1, ws: "wt1" }));
+    const text = await runHm(project, ["trace", SESSION_KEY]);
+    expect(text.stdout).toContain("prompt [ws wt1]: run the tests");
+    const report = (await runHm(project, ["trace", SESSION_KEY, "--json"])).json<TraceReport>();
+    expect(report.lines[0]).toMatchObject({ kind: "prompt", ws: "wt1" });
+  });
+});
+
 describe("hm memory:why", () => {
   test("replays the before_tool decision over the snapshot and explains suppressions", async () => {
     let pitfallId = "";

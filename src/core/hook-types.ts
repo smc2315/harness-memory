@@ -104,6 +104,8 @@ export interface HookRunSummary {
   decision: HookDecision;
   delivery: Delivery;
   enforcement?: Enforcement | null;
+  /** Label of the linked worktree the call came from (§6); absent or null for any other checkout. */
+  ws?: string | null;
 }
 
 export const HOOK_IO_LIMITS = {

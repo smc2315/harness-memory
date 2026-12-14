@@ -852,6 +852,34 @@ describe("hook main (process wrapper)", () => {
     }
   });
 
+  test("log lines and the prompt line name the worktree; the main checkout stays ws=- and has no ws on the prompt line", async () => {
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt x`);
+    try {
+      await main(["prompt"], { ...io(claudeStdin({ root: wt }, "UserPromptSubmit", { cwd: wt, prompt: "run the tests", prompt_id: "p1" })).overrides, cwd: () => wt });
+      await main(["prompt"], io(claudeStdin(fixture, "UserPromptSubmit", { session_id: "other-session", prompt: "run the tests", prompt_id: "p2" })).overrides);
+      const log = readFileSync(fixture.paths.hooksLog, "utf8").trim().split("\n");
+      expect(log[0]).toMatch(new RegExp(` dur=\\d+ms ws=${basename(fixture.root)}-wt_x ok$`));
+      expect(log[1]).toMatch(/ dur=\d+ms ws=- ok$/);
+      const worktreePrompt = fixture.readLedger().find((line) => line.kind === "prompt");
+      const mainPrompt = fixture.readLedger("other-session").find((line) => line.kind === "prompt");
+      expect(worktreePrompt).toMatchObject({ ws: `${basename(fixture.root)}-wt_x` });
+      expect(mainPrompt).toBeDefined();
+      expect(mainPrompt).not.toHaveProperty("ws");
+    } finally {
+      rmSync(`${fixture.root}-wt x`, { recursive: true, force: true });
+    }
+  });
+
+  test("bad stdin from a worktree is logged with its ws", async () => {
+    const wt = writeLinkedWorktree(fixture.root, `${fixture.root}-wt`);
+    try {
+      await main(["pre-tool"], { ...io("not json").overrides, cwd: () => wt });
+      expect(readFileSync(fixture.paths.hooksLog, "utf8")).toMatch(new RegExp(` ws=${basename(fixture.root)}-wt bad_stdin`));
+    } finally {
+      rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
   test("a session in a nested worktree uses the repository's store", async () => {
     const wt = writeLinkedWorktree(fixture.root, join(fixture.root, ".claude", "worktrees", "n"));
     const outcome = await main(["session-start"], { ...io(claudeStdin({ root: wt }, "SessionStart", { cwd: wt, source: "startup" })).overrides, cwd: () => wt });
@@ -919,7 +947,7 @@ describe("hook main (process wrapper)", () => {
     expect(outcome.stdout?.hookSpecificOutput?.permissionDecision).toBe("ask");
     const log = readFileSync(fixture.paths.hooksLog, "utf8").trim().split("\n");
     expect(log).toHaveLength(1);
-    expect(log[0]).toMatch(/^2026-11-08T12:00:00\.000Z pre-tool tool=write gen=7 activated=1 suppressed=\d+ decision=ask delivery=before enforcement=confirm dur=\d+ms ok$/);
+    expect(log[0]).toMatch(/^2026-11-08T12:00:00\.000Z pre-tool tool=write gen=7 activated=1 suppressed=\d+ decision=ask delivery=before enforcement=confirm dur=\d+ms ws=- ok$/);
   });
 
   test("bad stdin prints {} and logs bad_stdin; the disable flag prints nothing before reading", async () => {

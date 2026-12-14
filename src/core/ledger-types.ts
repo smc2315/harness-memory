@@ -53,6 +53,8 @@ export interface PromptLine extends LedgerLineBase {
   /** 0.6.0-rc.4 §2: `detectPermissionGrant` over the prompt text; absent on lines written before rc.4. */
   grant?: 0 | 1;
   prompt_id?: string;
+  /** 0.6.0-rc.5 §6: label of the linked worktree the prompt came from; absent for any other checkout. */
+  ws?: string;
 }
 
 export interface FiredLine extends LedgerLineBase {

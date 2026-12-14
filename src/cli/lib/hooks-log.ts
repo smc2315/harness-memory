@@ -1,6 +1,6 @@
 /**
  * Reader for `logs/hooks.log` (one line per hook call, format in src/adapters/hook-io.ts):
- *   `<iso> <event> tool=<tool|-> gen=<n|-> activated=<n> suppressed=<n> decision=<d> delivery=<d> enforcement=<e|-> dur=<ms>ms <status>`
+ *   `<iso> <event> tool=<tool|-> gen=<n|-> activated=<n> suppressed=<n> decision=<d> delivery=<d> enforcement=<e|-> dur=<ms>ms [ws=<label|->] <status>`
  * `doctor` reports the last call per event and the p95 duration (spec §9.4); debug JSON lines are skipped.
  */
 
@@ -19,6 +19,8 @@ export interface HookLogEntry {
   delivery: string;
   enforcement: string | null;
   durationMs: number;
+  /** Linked-worktree label; present only when the line carries ws=<label> other than "-". */
+  ws?: string;
   status: string;
 }
 
@@ -45,6 +47,7 @@ export function parseHookLogLine(line: string): HookLogEntry | null {
   };
   const dash = (value: string | undefined): string | null => (value === undefined || value === "-" ? null : value);
   const gen = fields.get("gen");
+  const ws = fields.get("ws");
   return {
     ts,
     event: event as HookEvent,
@@ -56,6 +59,7 @@ export function parseHookLogLine(line: string): HookLogEntry | null {
     delivery: fields.get("delivery") ?? "none",
     enforcement: dash(fields.get("enforcement")),
     durationMs,
+    ...(ws !== undefined && ws !== "-" ? { ws } : {}),
     status: parts[parts.length - 1]!,
   };
 }

@@ -147,8 +147,9 @@ describe("hook io", () => {
     const paths = { logsDir: join(dir, "logs"), hooksLog: join(dir, "logs", "hooks.log") };
     const summary: HookRunSummary = { event: "pre-tool", status: "ok", duration_ms: 63.4, tool: "bash", gen: 42, activated: 1, suppressed: 17, decision: "deny", delivery: "before", enforcement: "soft_deny" };
     expect(formatHookLogLine(summary, "2026-11-08T10:00:00.000Z")).toBe(
-      "2026-11-08T10:00:00.000Z pre-tool tool=bash gen=42 activated=1 suppressed=17 decision=deny delivery=before enforcement=soft_deny dur=63ms ok"
+      "2026-11-08T10:00:00.000Z pre-tool tool=bash gen=42 activated=1 suppressed=17 decision=deny delivery=before enforcement=soft_deny dur=63ms ws=- ok"
     );
+    expect(formatHookLogLine({ ...summary, ws: "feature-x" }, "2026-11-08T10:00:00.000Z")).toMatch(/ dur=63ms ws=feature-x ok$/);
 
     for (let index = 0; index < 40; index += 1) {
       appendHookLog(paths, summary, { maxBytes: 600, rotations: 3, now: "2026-11-08T10:00:00.000Z" });

@@ -42,7 +42,7 @@ import {
 } from "../core/ledger-types";
 import { ledgerFile, notifyFile, sessionKey as computeSessionKey, stateFile, TARGET_USER_VERSION, type HarnessPaths } from "../core/paths";
 import { detectPermissionGrant } from "../core/signals";
-import type { Workspace } from "../core/workspace";
+import { workspaceLabel, type Workspace } from "../core/workspace";
 import type { CloseReason, Delivery, Enforcement, HookDecision, HookEvent, Host } from "../core/vocabulary";
 import { buildEpisodeDescriptor, isEligibleForExtraction } from "../dream/episode";
 import {
@@ -547,6 +547,7 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
 
   // (3) prompt line.
   const turnKey = input.prompt_id !== null && input.prompt_id !== state?.turn_key ? input.prompt_id : `p:${ctx.sessionKey}:${offset}`;
+  const label = workspaceLabel(runtime.workspace);
   const promptLine: PromptLine = {
     kind: "prompt",
     ...lineBase(ctx, turnKey),
@@ -555,6 +556,7 @@ async function handlePrompt(input: NormalizedHookInput, runtime: HookRuntime): P
     remember,
     grant,
     ...(input.prompt_id !== null ? { prompt_id: input.prompt_id } : {}),
+    ...(label !== null ? { ws: label } : {}),
   };
   appendLedgerLine(ctx.ledger, promptLine);
 

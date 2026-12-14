@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
 import { isUserLevelDir, nearestStore, repoHash } from "../src/core/paths";
-import { readGitPointer, repositoryOf, resolveWorkspace, type StoreOrigin } from "../src/core/workspace";
+import { readGitPointer, repositoryOf, resolveWorkspace, workspaceLabel, type StoreOrigin } from "../src/core/workspace";
 import { addStore, buildRow, createRepoFixture, type RepoFixture } from "./helpers/worktree-fixture";
 
 type Expected = { origin: StoreOrigin; store: string | null; worktree: string | null; main: string | null };
@@ -222,4 +222,21 @@ test.skipIf(process.platform === "win32")("repoHash is the same through a symlin
     symlinkSync(f.main, join(f.base, "alias"));
     expect(repoHash(join(f.base, "alias"))).toBe(repoHash(f.main));
   });
+});
+
+// Review Focus 3
+test.each([
+  ["/x/repo-feat a=b", "repo-feat_a_b"],
+  ["/x/" + "a".repeat(60), "a".repeat(40)],
+  ["/x/-", "_"],
+  ["/x/작업 트리", "작업_트리"],
+])("workspaceLabel(%s) is %s", (worktree, label) => {
+  expect(workspaceLabel({ cwd: worktree, origin: "repository", store: "/x/repo", worktree, main: "/x/repo", commonDir: "/x/repo/.git" })).toBe(label);
+});
+
+test("workspaceLabel: a drive or file-system root gives _, no worktree gives null", () => {
+  const root = process.platform === "win32" ? "C:\\" : "/";
+  expect(workspaceLabel({ cwd: root, origin: "fork", store: root, worktree: root, main: "/m", commonDir: "/m/.git" })).toBe("_");
+  expect(workspaceLabel({ cwd: "/x", origin: "direct", store: "/x", worktree: null, main: null, commonDir: null })).toBeNull();
+  expect(workspaceLabel(null)).toBeNull();
 });

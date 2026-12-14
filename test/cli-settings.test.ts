@@ -170,6 +170,13 @@ describe("hooks.log reader", () => {
     expect(parseHookLogLine("2026-11-08T10:00:00.000Z session-start tool=- gen=- activated=0 suppressed=0 decision=none delivery=none enforcement=- dur=9ms snapshot_missing")?.gen).toBeNull();
   });
 
+  test("a line with ws parses; an old line and a main-checkout line have no ws", () => {
+    const wsLine = line.replace("dur=63ms ok", "dur=63ms ws=feature-x ok");
+    expect(parseHookLogLine(wsLine)).toMatchObject({ status: "ok", durationMs: 63, ws: "feature-x" });
+    expect(parseHookLogLine(wsLine.replace("ws=feature-x", "ws=-"))).not.toHaveProperty("ws");
+    expect(parseHookLogLine(line)).not.toHaveProperty("ws");
+  });
+
   test("summarizes last call per event, p95 and errors", () => {
     const entries = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => parseHookLogLine(line.replace("dur=63ms", `dur=${n * 10}ms`).replace("T10:00:00", `T10:00:${String(n).padStart(2, "0")}`))!);
     entries.push(parseHookLogLine("2026-11-08T11:00:00.000Z prompt tool=- gen=42 activated=2 suppressed=0 decision=none delivery=none enforcement=- dur=30ms error:ENOENT")!);
