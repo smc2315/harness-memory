@@ -60,13 +60,8 @@ function readText(path: string): string | null {
   }
 }
 
-/**
- * Parses `<dir>/.git` when it is a pointer file (`gitdir: <path>`, what git writes for a linked worktree, a
- * submodule or `--separate-git-dir`). Null when it is not a regular file, holds no `gitdir:` line, or names a
- * directory that does not exist. `commonDir` is the gitdir's `commondir` target when that file names an
- * existing directory (a linked worktree), else null. A BOM and CRLF line endings are accepted.
- */
-export function readGitPointer(dir: string): GitPointer | null {
+/** The existing directory a `<dir>/.git` pointer file names; null as in `readGitPointer`. Reads no `commondir`. */
+function pointerGitDir(dir: string): string | null {
   const file = join(dir, ".git");
   if (!(statOf(file)?.isFile() ?? false)) return null;
   const content = readText(file);
@@ -74,7 +69,18 @@ export function readGitPointer(dir: string): GitPointer | null {
   const match = content.replace(/^\uFEFF/, "").match(/^gitdir:[ \t]*(.+?)[ \t\r]*$/m);
   if (match === null) return null;
   const gitDir = resolve(dir, match[1]!);
-  if (!isDirectory(gitDir)) return null;
+  return isDirectory(gitDir) ? gitDir : null;
+}
+
+/**
+ * Parses `<dir>/.git` when it is a pointer file (`gitdir: <path>`, what git writes for a linked worktree, a
+ * submodule or `--separate-git-dir`). Null when it is not a regular file, holds no `gitdir:` line, or names a
+ * directory that does not exist. `commonDir` is the gitdir's `commondir` target when that file names an
+ * existing directory (a linked worktree), else null. A BOM and CRLF line endings are accepted.
+ */
+export function readGitPointer(dir: string): GitPointer | null {
+  const gitDir = pointerGitDir(dir);
+  if (gitDir === null) return null;
   const common = readText(join(gitDir, "commondir"))?.trim() ?? "";
   if (common.length === 0) return { gitDir, commonDir: null };
   const commonDir = resolve(gitDir, common);
@@ -206,8 +212,8 @@ export function listLinkedWorktrees(commonDir: string, limit: number = WORKTREE_
     const gitFile = resolve(entry, text);
     if (basename(gitFile) !== ".git") continue;
     const worktree = dirname(gitFile);
-    const pointer = readGitPointer(worktree);
-    if (pointer === null || pathKey(pointer.gitDir) !== pathKey(entry)) continue;
+    const gitDir = pointerGitDir(worktree);
+    if (gitDir === null || pathKey(gitDir) !== pathKey(entry)) continue;
     result.push({ root: slash(worktree), real: slash(realPath(worktree)) });
   }
   return result;
