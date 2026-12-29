@@ -2,6 +2,15 @@
 
 All notable changes to `harness-memory`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses [Semantic Versioning](https://semver.org/) (0.x: minor versions may break).
 
+## Unreleased
+
+### Documentation
+
+- **The README is one screen.** What it does, a recorded demo, install, how it works, what stays on your machine, how to remove it. The manual that used to be the README moved, unchanged, to [docs/reference.md](docs/reference.md) and [docs/reference.ko.md](docs/reference.ko.md); the README suggests handing that page to your agent.
+- **Demo.** `docs/assets/demo.svg` is rendered by `scripts/render-demo.mjs` from the output of real Claude Code sessions with 0.6.0-rc.5: a correction is learned as a pitfall at `advise`, a second session confirms it, and the next session's call is denied by the `PreToolUse` hook.
+- **Release candidate feedback.** An issue form (`.github/ISSUE_TEMPLATE/rc-feedback.yml`) asks for what fired or did not, `hm doctor` and versions.
+- 0.6.0-rc.5 is on npm under the `next` dist-tag; the install commands name it (`npm install -g harness-memory@next`).
+
 ## 0.6.0-rc.5 — 2026-12-14
 
 One store per repository. A Claude Code session in a linked git worktree (nested under `.claude/worktrees/<name>`, or a sibling directory made by `git worktree add`) used to find no store, or a store of its own that `hm install` had created in the worktree, and its paths carried the worktree's prefix. It now uses the main checkout's store, records the same repository-relative refs as the main checkout, and the `hm` CLI stops creating stores inside worktrees. No schema migration (`user_version` stays 24), no snapshot schema change, no new config key, command or flag. Design: [docs/redesign/worktree-0.6.0-rc.5.md](docs/redesign/worktree-0.6.0-rc.5.md).
