@@ -21,13 +21,13 @@ npm uninstall -g harness-memory
 ## 2. rc 설치
 
 ```bash
-npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.5/harness-memory-0.6.0-rc.5.tgz
+npm install -g harness-memory@next
 hm --version      # 0.6.0-rc.5
 ```
 
-- npm의 `latest`는 아직 0.5.1이다. `npm install -g harness-memory`, `npx harness-memory …`는 옛 플러그인을 가져오니 쓰지 않는다. git에서 설치(`github:smc2315/harness-memory#redesign/v0.6`)도 안 된다: `dist/`가 없고 빌드는 `prepack`에서만 돈다.
-- 나중에 `next` 태그로 공개되면 `npm install -g harness-memory@next`, 0.6.0이 `latest`가 되면 `npm install -g harness-memory`.
-- 전역 대신 프로젝트별로 쓰려면 `npm install -D <같은 URL>` 뒤 `npx hm …`.
+- npm의 `latest`는 아직 0.5.1이다. 태그 없는 `npm install -g harness-memory`, `npx harness-memory …`는 옛 플러그인을 가져오니 쓰지 않는다. git에서 설치(`github:smc2315/harness-memory#redesign/v0.6`)도 안 된다: `dist/`가 없고 빌드는 `prepack`에서만 돈다.
+- 0.6.0이 `latest`가 되면 `npm install -g harness-memory`. GitHub 프리릴리스에도 같은 버전이 tarball로 붙어 있다: `npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.5/harness-memory-0.6.0-rc.5.tgz`.
+- 전역 대신 프로젝트별로 쓰려면 `npm install -D harness-memory@next` 뒤 `npx hm …`.
 - 설치는 6개 패키지, 45 MB, 네이티브 빌드 없음(sql.js는 WASM). sudo가 필요한 prefix(`/usr/local`에 설치된 node)라면 `npm config set prefix ~/.npm-global`과 PATH 추가가 낫다.
 
 ## 3. `hm`이 안 잡힐 때
@@ -106,7 +106,7 @@ hm install --host claude --with-embeddings
 
 ## 9. 업데이트 / 되돌리기
 
-- 새 rc: `npm install -g <새 tgz URL>` → 각 프로젝트에서 `hm install --host claude` 다시(백업 후 마이그레이션, 훅 교체, 재probe, self-test). 전역 설치는 hook.js 경로가 같아 그 사이에도 훅은 돈다. `hm doctor`의 `install.manifest` 버전으로 뒤처진 프로젝트를 찾는다.
+- 새 rc: `npm install -g harness-memory@next` → 각 프로젝트에서 `hm install --host claude` 다시(백업 후 마이그레이션, 훅 교체, 재probe, self-test). 전역 설치는 hook.js 경로가 같아 그 사이에도 훅은 돈다. `hm doctor`의 `install.manifest` 버전으로 뒤처진 프로젝트를 찾는다.
 - Node 버전을 바꾸거나 지운 뒤 훅이 조용히 멈추면 `hm doctor`(`install.node FAIL`) → `hm doctor --fix`.
 - 제거: `hm uninstall`(훅·exclude 줄·매니페스트만; 데이터 유지) / `hm uninstall --purge`(`.harness-memory/`까지, `memory.sqlite.bak-v<N>` 제외) / `npm uninstall -g harness-memory`. 0.5로 돌아가려면 upgrade 문서의 "Rolling back" 순서.
 
@@ -118,7 +118,7 @@ npm publish --tag next          # prepack이 빌드한다; 깨끗한 트리에�
 npm dist-tag ls harness-memory  # latest 0.5.1, next 0.6.0-rc.5
 ```
 
-`latest`는 dogfood 뒤 0.6.0 정식 때 옮긴다. 그때까지 README의 설치 명령은 프리릴리스 tarball이다.
+`latest`는 dogfood 뒤 0.6.0 정식 때 옮긴다. 그때까지 README의 설치 명령은 `harness-memory@next`다.
 
 ## 11. 데이터가 있는 곳
 

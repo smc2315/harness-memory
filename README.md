@@ -7,7 +7,7 @@
 
 It stops the agent at the moment it is about to repeat a known mistake. No account, no telemetry, no daemon, no LLM call per tool call — the hot path reads one precomputed JSON file.
 
-> **0.6.0-rc.5 — Claude Code only.** Codex hooks arrive in 0.6.1 and OpenCode (V2 plugin) in 0.6.2. v0.5 was an OpenCode plugin; read [Upgrading from 0.5](#upgrading-from-05) before installing 0.6 over an existing `.harness-memory/`. Not on npm yet: install the pre-release tarball, see [Install](#install).
+> **0.6.0-rc.5 — Claude Code only.** Codex hooks arrive in 0.6.1 and OpenCode (V2 plugin) in 0.6.2. v0.5 was an OpenCode plugin; read [Upgrading from 0.5](#upgrading-from-05) before installing 0.6 over an existing `.harness-memory/`. On npm under the `next` tag (`latest` is still 0.5.1), see [Install](#install).
 
 - [How it works in one turn](#how-it-works-in-one-turn)
 - [Requirements](#requirements)
@@ -63,12 +63,12 @@ Three ideas carry the design:
 
 ### Install the release candidate
 
-0.6.0-rc.5 is not on npm yet: `npm install -g harness-memory` still installs **0.5.1, the OpenCode plugin**, which has no `hm` binary. Install the tarball attached to the GitHub pre-release instead:
+0.6.0-rc.5 is on npm under the `next` tag. Plain `npm install -g harness-memory` still installs **0.5.1, the OpenCode plugin**, which has no `hm` binary, so name the tag:
 
 ```bash
 node --version                      # ≥ 20; with nvm, the version you will keep (nvm alias default <v>)
 npm uninstall -g harness-memory     # removes a leftover 0.5.1; harmless when nothing is installed
-npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.5/harness-memory-0.6.0-rc.5.tgz
+npm install -g harness-memory@next
 hm --version                        # 0.6.0-rc.5
 cd <your project>
 hm install --host claude            # from a plain terminal, not from a shell inside a Claude Code session
@@ -77,8 +77,8 @@ hm status
 
 - **`hm` not found.** The npm global prefix (`npm prefix -g`; Windows default `%APPDATA%\npm`) is not on PATH, or the terminal predates the Node install — open a new one. Meanwhile `node "$(npm root -g)/harness-memory/dist/bin/harness-memory.js" --version` works. `harness-memory --version` printing `0.5.1` means another Node's global directory wins: `npm ls -g harness-memory` under each Node.
 - **Windows PowerShell:** `hm.ps1 cannot be loaded because running scripts is disabled` is npm's PowerShell shim under the default execution policy (npm's own `npm.ps1` fails the same way). Once: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or run `hm.cmd` / use Git Bash. The hooks never use the shim: they run `node.exe` directly.
-- **Per project instead of global:** `npm install -D <same URL>`, then `npx hm install --host claude`; the hooks then point at `node_modules/harness-memory/dist/hook.js`. Not `npx harness-memory …` while npm's `latest` is 0.5.1 (that runs the old plugin's `install`), and not from git (`github:smc2315/harness-memory#redesign/v0.6` has no `dist/`; the build runs only in `prepack`).
-- **Later:** `npm install -g harness-memory@next` once the rc is published under the `next` tag, plain `harness-memory` once 0.6.0 is `latest`. After any update run `hm install --host claude` again in each project: it migrates the database (backup first), replaces the hook entries, re-probes and re-runs the self-test. A global install keeps its hook path, so nothing breaks in between.
+- **Per project instead of global:** `npm install -D harness-memory@next`, then `npx hm install --host claude`; the hooks then point at `node_modules/harness-memory/dist/hook.js`. Not `npx harness-memory …` while npm's `latest` is 0.5.1 (that runs the old plugin's `install`), and not from git (`github:smc2315/harness-memory#redesign/v0.6` has no `dist/`; the build runs only in `prepack`).
+- **Updating:** `npm install -g harness-memory@next` again for a newer rc, plain `harness-memory` once 0.6.0 is `latest`. The GitHub pre-release carries the same version as a tarball: `npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.5/harness-memory-0.6.0-rc.5.tgz`. After any update run `hm install --host claude` again in each project: it migrates the database (backup first), replaces the hook entries, re-probes and re-runs the self-test. A global install keeps its hook path, so nothing breaks in between.
 - **Learning needs the `claude` CLI logged in from a terminal:** `claude auth login` (older CLIs: `claude`, then `/login`). The desktop app's login does not count, and the desktop app alone puts no `claude` on your PATH — install the CLI; without it `hm install` reports `provider none found` and still succeeds. Enforcement of imported and hand-added rules works without the login; `probe not_logged_in` / `queue N (waiting: not_logged_in)` are expected until then, and `hm install --host claude` re-probes at once afterwards.
 - **Moving to another machine:** nothing to copy. `.harness-memory/` is per project and git-ignored, so a fresh clone starts empty; to carry memories, copy that project's `memory.sqlite` (and `config.json`) with Claude Code closed and run `hm install --host claude` there — and if that `config.json` came from 0.6.0-rc.1, delete its `"autonomy_level": "standard"` line (rc.1 wrote it as the default; without an install manifest on the new machine `hm install` keeps it). Never copy `.claude/settings.local.json` or `install-manifest.json`: they hold the other machine's node and hook paths. Korean step-by-step checklist: [docs/setup-new-machine.ko.md](docs/setup-new-machine.ko.md).
 
