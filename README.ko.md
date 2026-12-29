@@ -7,7 +7,7 @@
 
 에이전트가 알려진 실수를 반복하려는 순간에 멈춰 세운다. 계정도, 텔레메트리도, 데몬도, 툴 호출당 LLM 호출도 없다 — 핫패스는 미리 계산된 JSON 파일 하나를 읽는다.
 
-> **0.6.0-rc.5 — Claude Code 전용.** Codex 훅은 0.6.1, OpenCode(V2 플러그인)는 0.6.2에 들어온다. v0.5는 OpenCode 플러그인이었다; 기존 `.harness-memory/` 위에 0.6을 설치하기 전에 [0.5에서 업그레이드](#05에서-업그레이드)를 먼저 읽을 것. 아직 npm에 없다: 프리릴리스 tarball로 설치한다, [설치](#설치) 참고.
+> **0.6.0-rc.5 — Claude Code 전용.** Codex 훅은 0.6.1, OpenCode(V2 플러그인)는 0.6.2에 들어온다. v0.5는 OpenCode 플러그인이었다; 기존 `.harness-memory/` 위에 0.6을 설치하기 전에 [0.5에서 업그레이드](#05에서-업그레이드)를 먼저 읽을 것. npm에는 `next` 태그로 올라와 있다(`latest`는 아직 0.5.1), [설치](#설치) 참고.
 
 - [한 턴으로 보는 동작](#한-턴으로-보는-동작)
 - [요구 사항](#요구-사항)
@@ -63,12 +63,12 @@ claude:  Bash: pnpm test
 
 ### 릴리스 후보 설치
 
-0.6.0-rc.5는 아직 npm에 없다: `npm install -g harness-memory`는 여전히 **0.5.1, OpenCode 플러그인**을 설치하며 거기에는 `hm` 바이너리가 없다. 대신 GitHub 프리릴리스에 붙은 tarball을 설치한다:
+0.6.0-rc.5는 npm에 `next` 태그로 올라와 있다. 태그 없이 `npm install -g harness-memory`를 하면 여전히 **0.5.1, OpenCode 플러그인**이 설치되고 거기에는 `hm` 바이너리가 없으므로, 태그를 붙여 설치한다:
 
 ```bash
 node --version                      # ≥ 20; nvm이면 계속 쓸 버전으로 (nvm alias default <v>)
 npm uninstall -g harness-memory     # 남아 있는 0.5.1 제거; 설치된 것이 없으면 아무 일도 없다
-npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.5/harness-memory-0.6.0-rc.5.tgz
+npm install -g harness-memory@next
 hm --version                        # 0.6.0-rc.5
 cd <your project>
 hm install --host claude            # Claude Code 세션 안의 셸이 아니라 일반 터미널에서
@@ -77,8 +77,8 @@ hm status
 
 - **`hm`을 찾지 못한다.** npm 전역 prefix(`npm prefix -g`; Windows 기본 `%APPDATA%\npm`)가 PATH에 없거나 터미널이 Node 설치보다 오래됐다 — 새 터미널을 연다. 그동안은 `node "$(npm root -g)/harness-memory/dist/bin/harness-memory.js" --version`이 동작한다. `harness-memory --version`이 `0.5.1`을 찍으면 다른 Node의 전역 디렉터리가 먼저 잡힌 것이다: Node마다 `npm ls -g harness-memory`.
 - **Windows PowerShell:** `hm.ps1 cannot be loaded because running scripts is disabled`는 기본 실행 정책 아래의 npm PowerShell 심(shim)이다(npm 자신의 `npm.ps1`도 똑같이 실패한다). 한 번만: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, 또는 `hm.cmd` 실행 / Git Bash 사용. 훅은 심을 쓰지 않고 `node.exe`를 직접 실행한다.
-- **전역 대신 프로젝트별로:** `npm install -D <같은 URL>` 뒤 `npx hm install --host claude`; 훅은 `node_modules/harness-memory/dist/hook.js`를 가리킨다. npm `latest`가 0.5.1인 동안 `npx harness-memory …`는 쓰지 말 것(옛 플러그인의 `install`이 돈다). git에서 설치도 안 된다(`github:smc2315/harness-memory#redesign/v0.6`에는 `dist/`가 없다; 빌드는 `prepack`에서만 돈다).
-- **나중에:** rc가 `next` 태그로 공개되면 `npm install -g harness-memory@next`, 0.6.0이 `latest`가 되면 그냥 `harness-memory`. 어떤 업데이트든 뒤에는 각 프로젝트에서 `hm install --host claude`를 다시 실행한다: 데이터베이스를 마이그레이션하고(백업 먼저) 훅 항목을 교체하고 다시 probe하고 self-test를 돌린다. 전역 설치는 훅 경로가 그대로이므로 그 사이에 깨지는 것은 없다.
+- **전역 대신 프로젝트별로:** `npm install -D harness-memory@next` 뒤 `npx hm install --host claude`; 훅은 `node_modules/harness-memory/dist/hook.js`를 가리킨다. npm `latest`가 0.5.1인 동안 `npx harness-memory …`는 쓰지 말 것(옛 플러그인의 `install`이 돈다). git에서 설치도 안 된다(`github:smc2315/harness-memory#redesign/v0.6`에는 `dist/`가 없다; 빌드는 `prepack`에서만 돈다).
+- **업데이트:** 새 rc가 나오면 `npm install -g harness-memory@next`를 다시 실행하고, 0.6.0이 `latest`가 되면 그냥 `harness-memory`. GitHub 프리릴리스에도 같은 버전이 tarball로 붙어 있다: `npm install -g https://github.com/smc2315/harness-memory/releases/download/v0.6.0-rc.5/harness-memory-0.6.0-rc.5.tgz`. 어떤 업데이트든 뒤에는 각 프로젝트에서 `hm install --host claude`를 다시 실행한다: 데이터베이스를 마이그레이션하고(백업 먼저) 훅 항목을 교체하고 다시 probe하고 self-test를 돌린다. 전역 설치는 훅 경로가 그대로이므로 그 사이에 깨지는 것은 없다.
 - **학습에는 터미널에서 로그인한 `claude` CLI가 필요하다:** `claude auth login`(구버전 CLI: `claude` 실행 후 `/login`). 데스크톱 앱 로그인은 해당되지 않고, 데스크톱 앱만으로는 PATH에 `claude`가 생기지 않는다 — CLI를 설치할 것; 없으면 `hm install`은 `provider none found`를 보고하고 그래도 성공한다. import한 규칙과 손으로 추가한 규칙의 집행은 로그인 없이 동작한다; 그때까지 `probe not_logged_in` / `queue N (waiting: not_logged_in)`은 정상이고, 로그인 직후 `hm install --host claude`가 바로 다시 probe한다.
 - **다른 컴퓨터로 옮기기:** 복사할 것은 없다. `.harness-memory/`는 프로젝트별이고 git이 무시하므로 새 clone은 비어서 시작한다; 메모리를 가져가려면 Claude Code를 닫은 상태에서 그 프로젝트의 `memory.sqlite`(와 `config.json`)만 복사하고 거기서 `hm install --host claude`를 실행한다 — 그 `config.json`이 0.6.0-rc.1이 쓴 것이면 안의 `"autonomy_level": "standard"` 줄을 지운다(rc.1이 기본값으로 적어 둔 값이고, 새 기계에는 install-manifest가 없어 `hm install`이 그대로 둔다). `.claude/settings.local.json`과 `install-manifest.json`은 절대 복사하지 말 것: 다른 기계의 node·hook 경로가 들어 있다. 단계별 체크리스트: [docs/setup-new-machine.ko.md](docs/setup-new-machine.ko.md).
 
