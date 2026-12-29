@@ -1,0 +1,48 @@
+name: Release candidate feedback
+description: You tried a 0.6 release candidate. Tell us what it did, right or wrong.
+title: "[rc] "
+labels: ["rc-feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying the release candidate. Short reports are welcome: one wrong fire or one rule it never learned is useful.
+        Everything stays on your machine, so we only know what you paste here. Remove paths or names you do not want public.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of report is this?
+      options:
+        - It fired when it should not have
+        - It did not fire when it should have
+        - It learned something wrong, or never learned something
+        - Install, upgrade or doctor problem
+        - It worked, here is how it went
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you asked, what the agent ran, and what harness-memory did. For a wrong or missing fire, the output of `hm memory:why --tool Bash --target "<the command>"` helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+  - type: textarea
+    id: doctor
+    attributes:
+      label: hm doctor
+      description: Paste the output of `hm doctor`, and the one line `hm status` prints. Both contain local paths; edit them out if you prefer.
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: "`hm --version`, `claude --version`, `node --version`, and your OS."
+      placeholder: "0.6.0-rc.5, Claude Code 2.1.x, Node 22, macOS 15"
+    validations:
+      required: true

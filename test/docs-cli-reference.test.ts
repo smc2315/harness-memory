@@ -1,7 +1,8 @@
 /**
- * Documentation guard (Phase C3): the READMEs, CHANGELOG, upgrade notes and package metadata must agree
- * with the CLI dispatcher. Every registered command is documented in both READMEs, every `--flag` the
- * READMEs attach to an `hm` command exists in the registry (options or usage string) or is a global
+ * Documentation guard (Phase C3): the reference pages (docs/reference.md and docs/reference.ko.md, the
+ * manual the short READMEs point at), the READMEs, CHANGELOG, upgrade notes and package metadata must
+ * agree with the CLI dispatcher. Every registered command is documented in both reference pages, every
+ * `--flag` the reference pages and READMEs attach to an `hm` command exists in the registry (options or usage string) or is a global
  * option, every implemented command's options are mentioned, the hook events of §8.2 are listed, and the
  * v0.5 pages carry their banner.
  */
@@ -24,6 +25,8 @@ function read(relative: string): string {
 
 const readmeEn = read("README.md");
 const readmeKo = read("README.ko.md");
+const referenceEn = read("docs/reference.md");
+const referenceKo = read("docs/reference.ko.md");
 const changelog = read("CHANGELOG.md");
 const upgrade = read("docs/redesign/upgrade-from-0.5.md");
 const pkg = JSON.parse(read("package.json")) as { version: string; description: string; keywords: string[] };
@@ -84,19 +87,21 @@ function cliSection(text: string): string {
   return text.slice(start, end);
 }
 
-describe("README CLI reference matches src/cli/registry.ts", () => {
-  test("every registered command appears in both READMEs' CLI reference", () => {
-    const en = cliSection(readmeEn);
-    const ko = cliSection(readmeKo);
+describe("the CLI reference matches src/cli/registry.ts", () => {
+  test("every registered command appears in both reference pages' CLI reference", () => {
+    const en = cliSection(referenceEn);
+    const ko = cliSection(referenceKo);
     for (const command of COMMANDS) {
-      expect(en, `README.md documents hm ${command.name}`).toContain(`\`hm ${command.name}`);
-      expect(ko, `README.ko.md documents hm ${command.name}`).toContain(`\`hm ${command.name}`);
+      expect(en, `docs/reference.md documents hm ${command.name}`).toContain(`\`hm ${command.name}`);
+      expect(ko, `docs/reference.ko.md documents hm ${command.name}`).toContain(`\`hm ${command.name}`);
     }
   });
 
-  test("the READMEs document no flag the dispatcher does not know", () => {
+  test("the reference pages and READMEs document no flag the dispatcher does not know", () => {
     const known = knownFlags();
     for (const [file, text, spansOnly] of [
+      ["docs/reference.md", referenceEn, false],
+      ["docs/reference.ko.md", referenceKo, false],
       ["README.md", readmeEn, false],
       ["README.ko.md", readmeKo, false],
       ["docs/redesign/upgrade-from-0.5.md", upgrade, true],
@@ -107,12 +112,12 @@ describe("README CLI reference matches src/cli/registry.ts", () => {
     }
   });
 
-  test("every option of an implemented command is documented in both READMEs", () => {
+  test("every option of an implemented command is documented in both reference pages", () => {
     for (const command of COMMANDS) {
       if (command.run === undefined) continue;
       for (const name of Object.keys(command.options ?? {})) {
-        expect(readmeEn, `README.md mentions --${name} of ${command.name}`).toContain(`--${name}`);
-        expect(readmeKo, `README.ko.md mentions --${name} of ${command.name}`).toContain(`--${name}`);
+        expect(referenceEn, `docs/reference.md mentions --${name} of ${command.name}`).toContain(`--${name}`);
+        expect(referenceKo, `docs/reference.ko.md mentions --${name} of ${command.name}`).toContain(`--${name}`);
       }
     }
   });
@@ -120,14 +125,14 @@ describe("README CLI reference matches src/cli/registry.ts", () => {
   test("the CLI reference lists the same commands in the same order in both languages", () => {
     const names = (text: string): string[] =>
       [...cliSection(text).matchAll(/\|\s*`hm ([a-z:-]+)/g)].map((match) => match[1]!);
-    const en = names(readmeEn);
-    const ko = names(readmeKo);
+    const en = names(referenceEn);
+    const ko = names(referenceKo);
     expect(en).toEqual(COMMANDS.map((command) => command.name));
     expect(ko).toEqual(en);
   });
 
   test("global options and exit codes are documented", () => {
-    for (const text of [readmeEn, readmeKo]) {
+    for (const text of [referenceEn, referenceKo]) {
       for (const name of Object.keys(GLOBAL_OPTIONS)) expect(text).toContain(`--${name}`);
       expect(text).toContain("75");
       expect(text).toContain("`hm --version`");
@@ -135,9 +140,9 @@ describe("README CLI reference matches src/cli/registry.ts", () => {
   });
 });
 
-describe("README install section matches the hook registrations (§8.2)", () => {
+describe("the reference install section matches the hook registrations (§8.2)", () => {
   test("every registered Claude Code event and matcher is listed", () => {
-    for (const text of [readmeEn, readmeKo]) {
+    for (const text of [referenceEn, referenceKo]) {
       for (const registration of HOOK_REGISTRATIONS) {
         expect(text, `event ${registration.claudeEvent}`).toContain(`\`${registration.claudeEvent}\``);
         expect(text, `argv ${registration.event}`).toContain(`\`${registration.event}\``);
@@ -145,6 +150,28 @@ describe("README install section matches the hook registrations (§8.2)", () => 
       // Matchers are rendered with escaped pipes inside markdown tables.
       expect(text).toContain("Bash\\|PowerShell\\|Edit\\|MultiEdit\\|Write\\|NotebookEdit\\|WebFetch\\|mcp__.*");
       expect(text).toContain("manual\\|auto");
+    }
+  });
+});
+
+describe("the READMEs are the short page in front of the reference", () => {
+  test("each README links its reference page, the upgrade notes and the demo it embeds", () => {
+    expect(readmeEn).toContain("](docs/reference.md)");
+    expect(readmeKo).toContain("](docs/reference.ko.md)");
+    for (const text of [readmeEn, readmeKo]) {
+      expect(text).toContain("docs/redesign/upgrade-from-0.5.md");
+      expect(text).toContain('src="docs/assets/demo.svg"');
+      expect(text).toContain("npm install -g harness-memory@next");
+      expect(text).toContain("hm install --host claude");
+    }
+    expect(existsSync(join(repoRoot, "docs", "assets", "demo.svg")), "docs/assets/demo.svg exists").toBe(true);
+  });
+
+  test("the READMEs stay one screen long and the reference keeps the manual", () => {
+    for (const text of [readmeEn, readmeKo]) expect(text.split(/\r?\n/).length).toBeLessThanOrEqual(120);
+    for (const text of [referenceEn, referenceKo]) {
+      expect(text).toContain("<!-- cli-reference:start -->");
+      expect(text).not.toMatch(/\]\((?:docs\/|README|CHANGELOG)/);
     }
   });
 });
@@ -169,8 +196,8 @@ describe("release metadata", () => {
     expect(upgrade).toContain("user_version");
     expect(upgrade).toContain("bak-v<N>");
     expect(upgrade).toContain("db:rollback");
-    expect(readmeEn).toContain("docs/redesign/upgrade-from-0.5.md");
-    expect(readmeKo).toContain("docs/redesign/upgrade-from-0.5.md");
+    expect(referenceEn).toContain("redesign/upgrade-from-0.5.md");
+    expect(referenceKo).toContain("redesign/upgrade-from-0.5.md");
   });
 
   test("the v0.5 pages carry the historical banner pointing at the v0.6 spec", () => {

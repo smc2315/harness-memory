@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 334" width="880" height="334" role="img" aria-labelledby="demo-title demo-desc">
+<title id="demo-title">harness-memory blocking a repeated mistake in Claude Code</title>
+<desc id="demo-desc">Session 1: Claude runs npm test, which fails because the database is not running; the user says to run npm run test:unit instead, and harness-memory learns that as a pitfall. A later session: Claude tries npm test again, the PreToolUse hook blocks the call with the learned pitfall, and Claude runs npm run test:unit, which passes.</desc>
+<style>
+text{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;font-size:13.5px}
+.row{opacity:0}
+@keyframes r0{0%,1.33%{opacity:0}2.17%,44.00%{opacity:1}44.83%,100%{opacity:0}}
+.r0{animation:r0 30s linear infinite}
+@keyframes r1{0%,4.00%{opacity:0}4.83%,44.00%{opacity:1}44.83%,100%{opacity:0}}
+.r1{animation:r1 30s linear infinite}
+@keyframes r2{0%,8.67%{opacity:0}9.50%,44.00%{opacity:1}44.83%,100%{opacity:0}}
+.r2{animation:r2 30s linear infinite}
+@keyframes r3{0%,12.00%{opacity:0}12.83%,44.00%{opacity:1}44.83%,100%{opacity:0}}
+.r3{animation:r3 30s linear infinite}
+@keyframes r4{0%,12.00%{opacity:0}12.83%,44.00%{opacity:1}44.83%,100%{opacity:0}}
+.r4{animation:r4 30s linear infinite}
+@keyframes r5{0%,18.67%{opacity:0}19.50%,44.00%{opacity:1}44.83%,100%{opacity:0}}
+.r5{animation:r5 30s linear infinite}
+@keyframes r6{0%,18.67%{opacity:0}19.50%,44.00%{opacity:1}44.83%,100%{opacity:0}}
+.r6{animation:r6 30s linear infinite}
+@keyframes r7{0%,25.33%{opacity:0}26.17%,44.00%{opacity:1}44.83%,100%{opacity:0}}
+.r7{animation:r7 30s linear infinite}
+@keyframes r8{0%,28.67%{opacity:0}29.50%,44.00%{opacity:1}44.83%,100%{opacity:0}}
+.r8{animation:r8 30s linear infinite}
+@keyframes r9{0%,33.33%{opacity:0}34.17%,44.00%{opacity:1}44.83%,100%{opacity:0}}
+.r9{animation:r9 30s linear infinite}
+@keyframes r10{0%,46.00%{opacity:0}46.83%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r10{animation:r10 30s linear infinite}
+@keyframes r11{0%,48.67%{opacity:0}49.50%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r11{animation:r11 30s linear infinite}
+@keyframes r12{0%,52.67%{opacity:0}53.50%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r12{animation:r12 30s linear infinite}
+@keyframes r13{0%,56.00%{opacity:0}56.83%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r13{animation:r13 30s linear infinite}
+@keyframes r14{0%,58.00%{opacity:0}58.83%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r14{animation:r14 30s linear infinite}
+@keyframes r15{0%,58.00%{opacity:0}58.83%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r15{animation:r15 30s linear infinite}
+@keyframes r16{0%,58.00%{opacity:0}58.83%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r16{animation:r16 30s linear infinite}
+@keyframes r17{0%,68.00%{opacity:0}68.83%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r17{animation:r17 30s linear infinite}
+@keyframes r18{0%,73.33%{opacity:0}74.17%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r18{animation:r18 30s linear infinite}
+@keyframes r19{0%,76.67%{opacity:0}77.50%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r19{animation:r19 30s linear infinite}
+@keyframes r20{0%,81.33%{opacity:0}82.17%,98.00%{opacity:1}98.83%,100%{opacity:0}}
+.r20{animation:r20 30s linear infinite}
+@media (prefers-reduced-motion:reduce){.row{animation:none}.s1{opacity:0}.s2{opacity:1}}
+</style>
+<rect x="0.5" y="0.5" width="879" height="333" rx="10" fill="#0d1117" stroke="#30363d"/>
+<path d="M0.5 38V10.5a10 10 0 0 1 10-10H869.5a10 10 0 0 1 10 10V38z" fill="#161b22" stroke="#30363d"/>
+<circle cx="22" cy="19" r="5.5" fill="#f85149"/><circle cx="42" cy="19" r="5.5" fill="#d29922"/><circle cx="62" cy="19" r="5.5" fill="#3fb950"/>
+<text x="440" y="24" text-anchor="middle" fill="#8b949e">claude · shop-api</text>
+<g class="row s1 r0"><text x="26" y="72" xml:space="preserve"><tspan fill="#8b949e">session 1</tspan></text></g>
+<g class="row s1 r1"><text x="26" y="94" xml:space="preserve"><tspan fill="#8b949e">&gt; </tspan><tspan fill="#e6edf3" font-weight="600">Run the test suite and tell me in one line whether it passes.</tspan></text></g>
+<g class="row s1 r2"><circle cx="31" cy="111.5" r="4.5" fill="#f85149"/><text x="46" y="116" xml:space="preserve"><tspan fill="#e6edf3" font-weight="600">Bash</tspan><tspan fill="#e6edf3">(npm test)</tspan></text></g>
+<g class="row s1 r3"><text x="46" y="138" xml:space="preserve"><tspan fill="#f85149">✖ orders table is reachable</tspan></text></g>
+<g class="row s1 r4"><text x="46" y="160" xml:space="preserve"><tspan fill="#8b949e">  Error: database not reachable on 127.0.0.1:5432 (ECONNREFUSED)</tspan></text></g>
+<g class="row s1 r5"><text x="26" y="182" xml:space="preserve"><tspan fill="#8b949e">&gt; </tspan><tspan fill="#e6edf3" font-weight="600">Don't run npm test in this repo: it needs the local database.</tspan></text></g>
+<g class="row s1 r6"><text x="26" y="204" xml:space="preserve"><tspan fill="#8b949e">  </tspan><tspan fill="#e6edf3" font-weight="600">Run npm run test:unit instead.</tspan></text></g>
+<g class="row s1 r7"><circle cx="31" cy="221.5" r="4.5" fill="#3fb950"/><text x="46" y="226" xml:space="preserve"><tspan fill="#e6edf3" font-weight="600">Bash</tspan><tspan fill="#e6edf3">(npm run test:unit)</tspan></text></g>
+<g class="row s1 r8"><text x="46" y="248" xml:space="preserve"><tspan fill="#3fb950">✔ total sums price times quantity</tspan></text></g>
+<g class="row s1 r9"><text x="26" y="270" xml:space="preserve"><tspan fill="#79c0ff" font-weight="600">harness-memory</tspan><tspan fill="#8b949e">  learned 1 pitfall from that correction, in the background</tspan></text></g>
+<g class="row s2 r10"><text x="26" y="72" xml:space="preserve"><tspan fill="#8b949e">a later session</tspan><tspan fill="#8b949e">  ·  after a second session confirmed the correction</tspan></text></g>
+<g class="row s2 r11"><text x="26" y="94" xml:space="preserve"><tspan fill="#8b949e">&gt; </tspan><tspan fill="#e6edf3" font-weight="600">Run the tests.</tspan></text></g>
+<g class="row s2 r12"><circle cx="31" cy="111.5" r="4.5" fill="#d29922"/><text x="46" y="116" xml:space="preserve"><tspan fill="#e6edf3" font-weight="600">Bash</tspan><tspan fill="#e6edf3">(npm test)</tspan></text></g>
+<g class="row s2 r13"><text x="46" y="138" xml:space="preserve"><tspan fill="#d29922" font-weight="600">blocked before it ran</tspan><tspan fill="#8b949e">  ·  PreToolUse hook, no LLM call</tspan></text></g>
+<g class="row s2 r14"><text x="46" y="160" xml:space="preserve"><tspan fill="#e6edf3">[harness-memory] PITFALL (auto, provisional): Use npm run test:unit; npm test needs</tspan></text></g>
+<g class="row s2 r15"><text x="46" y="182" xml:space="preserve"><tspan fill="#e6edf3">the local database and fails without it. … If this does not apply, call the tool</tspan></text></g>
+<g class="row s2 r16"><text x="46" y="204" xml:space="preserve"><tspan fill="#e6edf3">again to proceed.</tspan></text></g>
+<g class="row s2 r17"><circle cx="31" cy="221.5" r="4.5" fill="#8b949e"/><text x="46" y="226" xml:space="preserve"><tspan fill="#e6edf3">The hook says `npm test` needs the local database, so I'll run the unit tests instead.</tspan></text></g>
+<g class="row s2 r18"><circle cx="31" cy="243.5" r="4.5" fill="#3fb950"/><text x="46" y="248" xml:space="preserve"><tspan fill="#e6edf3" font-weight="600">Bash</tspan><tspan fill="#e6edf3">(npm run test:unit)</tspan></text></g>
+<g class="row s2 r19"><text x="46" y="270" xml:space="preserve"><tspan fill="#3fb950">✔ total sums price times quantity</tspan></text></g>
+<g class="row s2 r20"><text x="26" y="292" xml:space="preserve"><tspan fill="#79c0ff" font-weight="600">harness-memory</tspan><tspan fill="#8b949e">  stopped the repeated mistake before the tool ran</tspan></text></g>
+</svg>
